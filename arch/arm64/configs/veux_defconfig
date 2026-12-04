@@ -763,7 +763,7 @@ CONFIG_KALLSYMS=y
 CONFIG_BLK_WBT_MQ=y
 CONFIG_LSM="lockdown,yama,loadpin,safesetid,integrity,selinux,smack,tomoyo,apparmor,bpf,baseband_guard"
 CONFIG_USER_NS=y
-CONFIG_MEMCG=y
+# CONFIG_MEMCG is not set
 CONFIG_CGROUP_PIDS=y
 CONFIG_BINFMT_MISC=y
 CONFIG_MACVLAN=y
