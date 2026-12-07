@@ -776,3 +776,6 @@ CONFIG_IPVLAN=y
 CONFIG_NOMOUNT=y
 CONFIG_LSM="lockdown,yama,loadpin,safesetid,integrity,selinux,smack,tomoyo,apparmor,bpf,baseband_guard"
 CONFIG_BBG=y
+CONFIG_CRYPTO_USER=y
+CONFIG_CRYPTO_USER_API_HASH=y
+CONFIG_CRYPTO_USER_API_SKCIPHER=y
