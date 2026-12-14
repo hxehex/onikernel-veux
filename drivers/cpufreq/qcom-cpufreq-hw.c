@@ -10,6 +10,7 @@
 #include <linux/init.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/of_platform.h>
 #include <linux/pm_opp.h>
@@ -255,7 +256,7 @@ static int qcom_cpufreq_hw_read_lut(struct platform_device *pdev,
 	struct device *dev = &pdev->dev, *cpu_dev;
 	u32 data, src, lval, i, core_count, prev_cc, prev_freq, freq, volt;
 	unsigned long cpu;
-	int ret, of_len;
+	int ret, of_len = 0;
 	u32 *of_table = NULL;
 	char tbl_name[] = "qcom,cpufreq-table-##";
 	bool invalidate_freq;
@@ -267,7 +268,15 @@ static int qcom_cpufreq_hw_read_lut(struct platform_device *pdev,
 
 	snprintf(tbl_name, sizeof(tbl_name), "qcom,cpufreq-table-%d",
 		 domain_index);
-	if (of_find_property(dev->of_node, tbl_name, &of_len) && of_len > 0) {
+	/*
+	 * blair is a single DSU cluster sharing one LLC, and its kernel DTS
+	 * drops the vendor cpufreq-table whitelists to expose the full EPSS
+	 * LUT (including the 300 MHz silver OPP). Stock vendor_boot DTBs still
+	 * carry the old tables, so ignore them here to get the same OPP table
+	 * from boot.img alone without replacing vendor_boot.
+	 */
+	if (!of_machine_is_compatible("qcom,blair") &&
+	    of_find_property(dev->of_node, tbl_name, &of_len) && of_len > 0) {
 		of_len /= sizeof(*of_table);
 
 		of_table = devm_kcalloc(dev, of_len, sizeof(*of_table),

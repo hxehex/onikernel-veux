@@ -105,9 +105,13 @@ Android 13-16.
   a forced deep suspend/resume cycle: 0 RCU stalls, 0 BUG/WARN.
 - **`HZ=300` + `TEO`** cpuidle governor (was `HZ=250` + menu).
 - **Deep suspend by default** (`mem_sleep_default = PM_SUSPEND_MEM`) instead of s2idle.
-- **300 MHz** minimum idle frequency on the little cluster; BBR default TCP congestion
-  control (BBRv3 also available); `fq_codel` default qdisc with CAKE available;
-  `tcp_fastopen=3`, `tcp_slow_start_after_idle=0`; **AF_ALG** enabled.
+- **300 MHz** minimum idle frequency on the little cluster, with the full EPSS LUT
+  enforced in `qcom-cpufreq-hw` (the blair DT `qcom,cpufreq-table-*` whitelists are
+  ignored) and blair CPU topology normalized in `arch_topology` to the single DSU
+  cluster — stock `vendor_boot` DTBs work unchanged, no vendor_boot/dtbo flash needed.
+  `CONFIG_MEMORY_HOTPLUG=n` keeps the stock DTB `mem-offline`/PASR node inert.
+- BBR default TCP congestion control (BBRv3 also available); `fq_codel` default qdisc
+  with CAKE available; `tcp_fastopen=3`, `tcp_slow_start_after_idle=0`; **AF_ALG** enabled.
 - **KGSL I/O coherency** on by default (`CONFIG_QCOM_KGSL_IOCOHERENCY_DEFAULT`).
 
 ### Storage / I/O & Touch Latency

@@ -113,6 +113,12 @@ the profile is only an optimization input and does not change feature behavior.
 - **Timers & idle** — `HZ=300` with the `TEO` cpuidle governor (was `HZ=250` + menu),
   deep suspend by default (`mem_sleep_default = PM_SUSPEND_MEM`), 300 MHz minimum idle
   frequency on the little cluster.
+- **Stock-vendor_boot CPU parity** — `qcom-cpufreq-hw` ignores blair's DT
+  `qcom,cpufreq-table-*` whitelists so the full EPSS LUT (including the 300 MHz silver
+  OPP) is exposed from `boot.img` alone; `arch_topology` normalizes blair to its single
+  DSU cluster (all eight cores share one LLC) even when stock vendor_boot's `cpu-map`
+  carries the old 6+2 split. `CONFIG_MEMORY_HOTPLUG=n` keeps the stock DTB
+  `mem-offline`/PASR node inert.
 - **Networking** — BBR default TCP congestion control (BBRv3 also available), `fq_codel`
   default qdisc with CAKE available, `tcp_fastopen=3`, `tcp_slow_start_after_idle=0`,
   `AF_ALG` enabled.

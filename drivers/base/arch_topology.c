@@ -463,6 +463,21 @@ static int __init parse_dt_topology(void)
 	if (ret != 0)
 		goto out_map;
 
+	/*
+	 * blair is a single DSU cluster sharing one LLC. The kernel DTS
+	 * describes all eight cores in cluster0, but stock vendor_boot DTBs
+	 * still have the old 6+2 cluster split. Normalize the parsed topology
+	 * here so boot.img-only installs get the same MC scheduling domains
+	 * without replacing vendor_boot.
+	 */
+	if (of_machine_is_compatible("qcom,blair")) {
+		for_each_possible_cpu(cpu) {
+			cpu_topology[cpu].package_id = 0;
+			cpu_topology[cpu].core_id = cpu;
+			cpu_topology[cpu].thread_id = -1;
+		}
+	}
+
 	topology_normalize_cpu_scale();
 
 	/*
