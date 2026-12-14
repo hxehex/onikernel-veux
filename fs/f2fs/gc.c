@@ -14,6 +14,8 @@
 #include <linux/delay.h>
 #include <linux/freezer.h>
 #include <linux/sched/signal.h>
+#include <linux/sched.h>
+#include <linux/ioprio.h>
 
 #include "f2fs.h"
 #include "node.h"
@@ -149,6 +151,13 @@ int f2fs_start_gc_thread(struct f2fs_sb_info *sbi)
 		err = PTR_ERR(gc_th->f2fs_gc_task);
 		kvfree(gc_th);
 		sbi->gc_thread = NULL;
+	} else {
+		struct sched_param param = { .sched_priority = 0 };
+		/* Background GC must never compete with the UI. */
+		sched_setscheduler_nocheck(gc_th->f2fs_gc_task,
+					   SCHED_IDLE, &param);
+		set_task_ioprio(gc_th->f2fs_gc_task,
+				IOPRIO_PRIO_VALUE(IOPRIO_CLASS_IDLE, 0));
 	}
 out:
 	return err;

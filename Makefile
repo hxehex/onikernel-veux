@@ -683,6 +683,15 @@ endif # KBUILD_EXTMOD
 # Defaults to vmlinux, but the arch makefile usually adds further targets
 all: vmlinux
 
+CFLAGS_PGO_CLANG := -fprofile-generate
+export CFLAGS_PGO_CLANG
+
+# PGO instrumentation is opt-in per directory. The global default is off so a
+# collection build can stay under the bootloader's 47.5 MiB Image ceiling;
+# selected subtrees re-enable it with "PGO_PROFILE := y".
+PGO_PROFILE := n
+export PGO_PROFILE
+
 CFLAGS_GCOV	:= -fprofile-arcs -ftest-coverage \
 	$(call cc-option,-fno-tree-loop-im) \
 	$(call cc-disable-warning,maybe-uninitialized,)

@@ -31,6 +31,7 @@
 #include <linux/version.h>
 #include <linux/delay.h>
 #include <linux/mutex.h>
+#include <linux/pm_qos.h>
 #include <linux/platform_device.h>
 #include <linux/input.h>
 #include <linux/interrupt.h>
@@ -451,6 +452,8 @@ struct goodix_ts_core {
 	struct regulator *avdd;
 	struct regulator *iovdd;
 	struct mutex reg_lock;
+	struct pm_qos_request pm_qos_req;
+	bool pm_qos_held;
 
 #ifdef CONFIG_PINCTRL
 	struct pinctrl *pinctrl;

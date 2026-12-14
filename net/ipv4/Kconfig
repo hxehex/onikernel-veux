@@ -665,6 +665,25 @@ config TCP_CONG_BBR
 	bufferbloat, policers, or AQM schemes that do not provide a delay
 	signal. It requires the fq ("Fair Queue") pacing packet scheduler.
 
+config TCP_CONG_BBR3
+	tristate "BBRv3 TCP"
+	default n
+	---help---
+
+	BBRv3 (Bottleneck Bandwidth and RTT, version 3) is the latest
+	generation of Google's model-based TCP congestion control. It builds
+	an explicit model of the bottleneck delivery rate and path round-trip
+	propagation delay, targeting low queues, low loss, and bounded
+	Reno/CUBIC coexistence. It requires the fq ("Fair Queue") pacing
+	packet scheduler.
+
+	This is a from-source port of the BBRv3 implementation (tcp_bbr3.c)
+	plus a compile-time compatibility shim (bbr_compat.h + the generated
+	kernel_config.h) that adapts it to this kernel's TCP stack.
+
+	It registers as congestion control "bbr3"; select it per-socket with
+	TCP_CONGESTION or set net.ipv4.tcp_congestion_control=bbr3.
+
 choice
 	prompt "Default TCP congestion control"
 	default DEFAULT_CUBIC
@@ -702,6 +721,9 @@ choice
 	config DEFAULT_BBR
 		bool "BBR" if TCP_CONG_BBR=y
 
+	config DEFAULT_BBR3
+		bool "BBRv3" if TCP_CONG_BBR3=y
+
 	config DEFAULT_RENO
 		bool "Reno"
 endchoice
@@ -726,6 +748,7 @@ config DEFAULT_TCP_CONG
 	default "dctcp" if DEFAULT_DCTCP
 	default "cdg" if DEFAULT_CDG
 	default "bbr" if DEFAULT_BBR
+	default "bbr3" if DEFAULT_BBR3
 	default "cubic"
 
 config TCP_MD5SIG

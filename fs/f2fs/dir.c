@@ -309,7 +309,9 @@ struct f2fs_dir_entry *f2fs_find_target_dentry(const struct f2fs_dentry_ptr *d,
 			continue;
 		}
 
-		if (de->hash_code == fname->hash &&
+		if ((de->hash_code == fname->hash ||
+		     (d->inode &&
+		      test_opt(F2FS_SB(d->inode->i_sb), LOOKUP_LINEAR))) &&
 		    f2fs_match_name(d->inode, fname, d->filename[bit_pos],
 				    le16_to_cpu(de->name_len)))
 			goto found;

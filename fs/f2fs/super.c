@@ -118,6 +118,7 @@ enum {
 	Opt_fault_injection,
 	Opt_fault_type,
 	Opt_lazytime,
+	Opt_lookup_mode,
 	Opt_nolazytime,
 	Opt_quota,
 	Opt_noquota,
@@ -184,6 +185,7 @@ static match_table_t f2fs_tokens = {
 	{Opt_fault_injection, "fault_injection=%u"},
 	{Opt_fault_type, "fault_type=%u"},
 	{Opt_lazytime, "lazytime"},
+	{Opt_lookup_mode, "lookup_mode=%s"},
 	{Opt_nolazytime, "nolazytime"},
 	{Opt_quota, "quota"},
 	{Opt_noquota, "noquota"},
@@ -746,6 +748,21 @@ static int parse_options(struct super_block *sb, char *options, bool is_remount)
 		case Opt_nolazytime:
 			sb->s_flags &= ~SB_LAZYTIME;
 			break;
+		case Opt_lookup_mode: {
+			char *lm = match_strdup(&args[0]);
+
+			if (!lm)
+				return -ENOMEM;
+			if (!strcmp(lm, "linear"))
+				set_opt(sbi, LOOKUP_LINEAR);
+			else if (!strcmp(lm, "hash"))
+				clear_opt(sbi, LOOKUP_LINEAR);
+			else
+				f2fs_err(sbi,
+					 "Invalid lookup_mode option: %s", lm);
+			kfree(lm);
+			break;
+			}
 #ifdef CONFIG_QUOTA
 		case Opt_quota:
 		case Opt_usrquota:

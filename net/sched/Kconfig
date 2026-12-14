@@ -382,7 +382,7 @@ if NET_SCH_DEFAULT
 
 choice
 	prompt "Default queuing discipline"
-	default DEFAULT_PFIFO_FAST
+	default DEFAULT_FQ_CODEL
 	help
 	  Select the queueing discipline that will be used by default
 	  for all network devices.

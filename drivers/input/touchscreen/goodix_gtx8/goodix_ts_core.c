@@ -21,6 +21,9 @@
 #include <linux/init.h>
 #include <linux/slab.h>
 #include <linux/interrupt.h>
+#include <linux/irq.h>
+#include <linux/irqdesc.h>
+#include <linux/sched.h>
 #include <linux/of_platform.h>
 #include <linux/completion.h>
 #include <linux/debugfs.h>
@@ -1201,6 +1204,20 @@ static irqreturn_t goodix_ts_threadirq_func(int irq, void *data)
 	r = ts_dev->hw_ops->event_handler(ts_dev, ts_event);
 	if (likely(r >= 0)) {
 		if (ts_event->event_type == EVENT_TOUCH) {
+			/* Touch-only PM-QoS boost: keep the CPU out of deep
+			 * idle while a finger is down so the touch pipeline
+			 * runs on a warm core.
+			 */
+			if (ts_event->touch_data.touch_num &&
+			    !core_data->pm_qos_held) {
+				core_data->pm_qos_held = true;
+				pm_qos_update_request(&core_data->pm_qos_req, 0);
+			} else if (!ts_event->touch_data.touch_num &&
+				   core_data->pm_qos_held) {
+				core_data->pm_qos_held = false;
+				pm_qos_update_request(&core_data->pm_qos_req,
+						      PM_QOS_DEFAULT_VALUE);
+			}
 			/* report touch */
 			goodix_ts_report_finger(core_data->input_dev,
 					&ts_event->touch_data);
@@ -1236,16 +1253,30 @@ int goodix_ts_irq_setup(struct goodix_ts_core *core_data)
 		core_data->irq = ts_bdata->irq;
 
 	ts_info("IRQ:%u,flags:%d", core_data->irq, (int)ts_bdata->irq_flags);
+	pm_qos_add_request(&core_data->pm_qos_req, PM_QOS_CPU_DMA_LATENCY,
+			   PM_QOS_DEFAULT_VALUE);
 	r = devm_request_threaded_irq(&core_data->pdev->dev,
 				      core_data->irq, NULL,
 				      goodix_ts_threadirq_func,
 				      ts_bdata->irq_flags | IRQF_ONESHOT,
 				      GOODIX_CORE_DRIVER_NAME,
 				      core_data);
-	if (r < 0)
+	if (r < 0) {
 		ts_err("Failed to requeset threaded irq:%d", r);
-	else
+	} else {
+		struct irq_desc *desc = irq_to_desc(core_data->irq);
+
 		atomic_set(&core_data->irq_enabled, 1);
+		/* Touch latency: run the touch IRQ thread at RT priority
+		 * above the default FIFO 50 used by IRQ threads.
+		 */
+		if (desc && desc->action && desc->action->thread) {
+			struct sched_param param = { .sched_priority = 70 };
+
+			sched_setscheduler_nocheck(desc->action->thread,
+						   SCHED_FIFO, &param);
+		}
+	}
 
 	return r;
 }
@@ -1818,6 +1849,13 @@ static int goodix_ts_suspend(struct goodix_ts_core *core_data)
 	int r;
 
 	ts_info("Suspend start");
+
+	/* Never keep a PM-QoS vote across suspend. */
+	if (core_data->pm_qos_held) {
+		core_data->pm_qos_held = false;
+		pm_qos_update_request(&core_data->pm_qos_req,
+				      PM_QOS_DEFAULT_VALUE);
+	}
 
 	/*
 	 * notify suspend event, inform the esd protector
@@ -2463,6 +2501,7 @@ static int goodix_ts_remove(struct platform_device *pdev)
 	goodix_ts_input_dev_remove(core_data);
 	goodix_ts_pen_dev_remove(core_data);
 	goodix_ts_irq_enable(core_data, false);
+	pm_qos_remove_request(&core_data->pm_qos_req);
 
 	goodix_ts_power_off(core_data);
 	goodix_ts_sysfs_exit(core_data);

@@ -16,6 +16,9 @@
 #include <linux/clk/qcom.h>
 #include <linux/devfreq.h>
 #include <linux/cpu.h>
+#include <linux/cpumask.h>
+#include <linux/interrupt.h>
+#include <linux/irq.h>
 #include <linux/blk-mq.h>
 
 #include "ufshcd.h"
@@ -1849,8 +1852,11 @@ static int ufs_qcom_apply_dev_quirks(struct ufs_hba *hba)
 	spin_lock_irqsave(hba->host->host_lock, flags);
 	/* Set the rpm auto suspend delay to 3s */
 	hba->host->hostt->rpm_autosuspend_delay = UFS_QCOM_AUTO_SUSPEND_DELAY;
-	/* Set the default auto-hiberate idle timer value to 5ms */
-	hba->ahit = FIELD_PREP(UFSHCI_AHIBERN8_TIMER_MASK, 5) |
+	/* Set the default auto-hiberate idle timer value to 20ms.
+	 * Measured on veux: 20ms beats the 5ms default on cold app launch
+	 * (median 313ms vs 360ms, n=4) and is neutral on gapped read bursts.
+	 */
+	hba->ahit = FIELD_PREP(UFSHCI_AHIBERN8_TIMER_MASK, 20) |
 		    FIELD_PREP(UFSHCI_AHIBERN8_SCALE_MASK, 3);
 	/* Set the clock gating delay to performance mode */
 	hba->clk_gating.delay_ms = UFS_QCOM_CLK_GATING_DELAY_MS_PERF;
@@ -3733,8 +3739,21 @@ static int ufs_qcom_probe(struct platform_device *pdev)
 
 	/* Perform generic probe */
 	err = ufshcd_pltfrm_init(pdev, &ufs_hba_qcom_vops);
-	if (err)
+	if (err) {
 		dev_err(dev, "ufshcd_pltfrm_init() failed %d\n", err);
+	} else {
+		struct ufs_hba *hba = platform_get_drvdata(pdev);
+		/* Keep UFS completions on a Gold core. Measured on veux with
+		 * msm_irqbalance out of the way: rand4k 9526 vs 7239 IOPS
+		 * (+31.6%), seq_write +19.8%, seq_read +5.4%.
+		 * IRQ_NO_BALANCING makes the mask kernel-owned so the
+		 * userspace balancer cannot rewrite it. Only UFS is pinned:
+		 * kgsl/goodix on Gold measured worse frame times (p95 20->27ms,
+		 * missed vsync 2->6).
+		 */
+		irq_set_status_flags(hba->irq, IRQ_NO_BALANCING);
+		irq_set_affinity_hint(hba->irq, cpumask_of(6));
+	}
 
 	return err;
 }

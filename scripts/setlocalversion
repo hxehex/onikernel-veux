@@ -88,6 +88,11 @@ if test ! "$srctree" -ef .; then
 	res="$res$(collect_files "$srctree"/localversion*)"
 fi
 
+# CONFIG_LOCALVERSION from the kernel config
+if test -n "$CONFIG_LOCALVERSION"; then
+	res="$res$CONFIG_LOCALVERSION"
+fi
+
 # scm version string
 res="$res$(scm_version)"
 

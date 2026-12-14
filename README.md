@@ -1,182 +1,282 @@
-# How do I submit patches to Android Common Kernels
+# onikernel
 
-1. BEST: Make all of your changes to upstream Linux. If appropriate, backport to the stable releases.
-   These patches will be merged automatically in the corresponding common kernels. If the patch is already
-   in upstream Linux, post a backport of the patch that conforms to the patch requirements below.
+Performance- and efficiency-engineered Linux 5.4.302 kernel for the Redmi Note 11 Pro 5G
+(`veux`, SM6375 / Blair), Android 13-16.
 
-2. LESS GOOD: Develop your patches out-of-tree (from an upstream Linux point-of-view). Unless these are
-   fixing an Android-specific bug, these are very unlikely to be accepted unless they have been
-   coordinated with kernel-team@android.com. If you want to proceed, post a patch that conforms to the
-   patch requirements below.
+`onikernel` is a continuously benchmarked kernel project. Every change is measured on the
+device with fresh-boot alternating A/B runs; optimizations ship only when the numbers hold,
+and experiments that lose stay documented instead of being quietly kept. The result is a
+compact, modernized 5.4 tree tuned for sustained responsiveness, memory pressure, storage
+latency, and idle efficiency.
 
-# Common Kernel patch requirements
+## Variants — one branch, one config toggle
 
-- All patches must conform to the Linux kernel coding standards and pass `script/checkpatch.pl`
-- Patches shall not break gki_defconfig or allmodconfig builds for arm, arm64, x86, x86_64 architectures
-(see  https://source.android.com/setup/build/building-kernels)
-- If the patch is not merged from an upstream branch, the subject must be tagged with the type of patch:
-`UPSTREAM:`, `BACKPORT:`, `FROMGIT:`, `FROMLIST:`, or `ANDROID:`.
-- All patches must have a `Change-Id:` tag (see https://gerrit-review.googlesource.com/Documentation/user-changeid.html)
-- If an Android bug has been assigned, there must be a `Bug:` tag.
-- All patches must have a `Signed-off-by:` tag by the author and the submitter
+Both releases are built from the single `main` branch. There are no parallel variant
+branches and no divergent feature stacks.
 
-Additional requirements are listed below based on patch type
+| variant | root | KernelSU hook path | config toggle |
+|---|---|---|---|
+| `onikernel-susfs` | BakaSU main (UAPI 6, version code 35300) + SUSFS 2.4.0 | SUSFS inline hooks | `CONFIG_KSU_SUSFS=y` (`VARIANT=susfs`) |
+| `onikernel` | BakaSU main (UAPI 6, version code 35300) | KernelSU manual hooks + LSM auto hooks | `CONFIG_KSU_SUSFS=n`, `CONFIG_KSU_MANUAL_HOOK=y` (`VARIANT=nonsusfs`) |
 
-## Requirements for backports from mainline Linux: `UPSTREAM:`, `BACKPORT:`
+`CONFIG_LOCALVERSION` selects the release suffix (`-onikernel-susfs` or `-onikernel`);
+the kernel release string also carries the short git commit of the built tree.
 
-- If the patch is a cherry-pick from Linux mainline with no changes at all
-    - tag the patch subject with `UPSTREAM:`.
-    - add upstream commit information with a `(cherry-picked from ...)` line
-    - Example:
-        - if the upstream commit message is
-```
-        important patch from upstream
+## Architecture & build pipeline
 
-        This is the detailed description of the important patch
+- **Toolchain**: AOSP clang 19.0.1 (r536225), LLVM binutils, `LLVM=1 LLVM_IAS=1`,
+  `aarch64-linux-gnu-` / `arm-linux-gnueabi-` cross prefixes, full LTO.
+- **Compiler flags**: `-O2 -march=armv8.2-a+dotprod` with **PGO** from a widened,
+  device-collected profile covering 11,797 functions across mm, VFS/fs, block/sched/locking,
+  f2fs/ext4, kernel core/RCU/IRQ, and crypto/lib/arm64 (refreshed with additional `mm`-chunk
+  collection). PGO is used at `-O2`, the optimization level it was designed around.
+- **Config hygiene**: `build_onikernel.sh` always starts from a fresh `veux_defconfig`,
+  applies explicit `scripts/config` toggles (`RCU_LAZY`, `LRU_GEN`, `LRU_GEN_ENABLED`,
+  `ZRAM_MULTI_COMP`, KernelSU hook method, `LOCALVERSION`), runs `olddefconfig`, and
+  hard-asserts the resolved options before compiling. A stale `out/.config` cannot slip
+  into a release.
+- **Single source tree**: both kernel variants share the same source, syscall table,
+  memory-management stack, and driver fixes. The non-SUSFS build is audited to contain
+  zero SUSFS objects, symbols, or strings.
 
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-```
-        - then Joe Smith would upload the patch for the common kernel as
-```
-        UPSTREAM: important patch from upstream
+### Reproducible build
 
-        This is the detailed description of the important patch
+```bash
+# Submodules (KernelSU, NoMount, Baseband-guard) are pinned in the tree
+git clone --recursive https://github.com/hxehex/onikernel-veux.git
+cd onikernel-veux
+git submodule update --init --recursive
 
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
+export PATH=/path/to/clang-r536225/bin:$PATH
 
-        Bug: 135791357
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        (cherry-picked from c31e73121f4c1ec41143423ac6ce3ce6dafdcec1)
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
+MAKE_ARGS="O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld AR=llvm-ar \
+NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip \
+HOSTCC=clang HOSTCXX=clang++ CLANG_TRIPLE=aarch64-linux-gnu- \
+CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
 
-- If the patch requires any changes from the upstream version, tag the patch with `BACKPORT:`
-instead of `UPSTREAM:`.
-    - use the same tags as `UPSTREAM:`
-    - add comments about the changes under the `(cherry-picked from ...)` line
-    - Example:
-```
-        BACKPORT: important patch from upstream
+# 1) Fresh defconfig + common feature toggles
+make $MAKE_ARGS veux_defconfig
+scripts/config --file out/.config -e KSU -e RCU_LAZY -d RCU_LAZY_DEFAULT_OFF \
+  -e LRU_GEN -e LRU_GEN_ENABLED -d LRU_GEN_STATS -e ZRAM_MULTI_COMP
 
-        This is the detailed description of the important patch
+# 2) Pick the variant
+# VARIANT=susfs
+scripts/config --file out/.config -e KSU_SUSFS -d KSU_MANUAL_HOOK \
+  --set-str LOCALVERSION "-onikernel-susfs"
+# VARIANT=nonsusfs
+# scripts/config --file out/.config -d KSU_SUSFS -e KSU_MANUAL_HOOK \
+#   -e KSU_MANUAL_HOOK_AUTO_SETUID_HOOK -e KSU_MANUAL_HOOK_AUTO_INITRC_HOOK \
+#   -e KSU_MANUAL_HOOK_AUTO_INPUT_HOOK --set-str LOCALVERSION "-onikernel"
 
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-
-        Bug: 135791357
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        (cherry-picked from c31e73121f4c1ec41143423ac6ce3ce6dafdcec1)
-        [ Resolved minor conflict in drivers/foo/bar.c ]
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
-
-## Requirements for other backports: `FROMGIT:`, `FROMLIST:`,
-
-- If the patch has been merged into an upstream maintainer tree, but has not yet
-been merged into Linux mainline
-    - tag the patch subject with `FROMGIT:`
-    - add info on where the patch came from as `(cherry picked from commit <sha1> <repo> <branch>)`. This
-must be a stable maintainer branch (not rebased, so don't use `linux-next` for example).
-    - if changes were required, use `BACKPORT: FROMGIT:`
-    - Example:
-        - if the commit message in the maintainer tree is
-```
-        important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-```
-        - then Joe Smith would upload the patch for the common kernel as
-```
-        FROMGIT: important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-
-        Bug: 135791357
-        (cherry picked from commit 878a2fd9de10b03d11d2f622250285c7e63deace
-         https://git.kernel.org/pub/scm/linux/kernel/git/foo/bar.git test-branch)
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
+# 3) Resolve, verify, build
+make $MAKE_ARGS olddefconfig
+KCFLAGS="-O2 -march=armv8.2-a+dotprod \
+  -fprofile-use=/path/to/vmlinux-widened.profdata \
+  -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date" \
+  make $MAKE_ARGS -j"$(nproc)" Image
 ```
 
+Without a PGO profile, omit `-fprofile-use=...` (or use a plain `-O2`/`-O3` `KCFLAGS`);
+the profile is only an optimization input and does not change feature behavior.
 
-- If the patch has been submitted to LKML, but not accepted into any maintainer tree
-    - tag the patch subject with `FROMLIST:`
-    - add a `Link:` tag with a link to the submittal on lore.kernel.org
-    - if changes were required, use `BACKPORT: FROMLIST:`
-    - Example:
-```
-        FROMLIST: important patch from upstream
+## Core subsystems & engineering
 
-        This is the detailed description of the important patch
+### Memory management & virtual memory
 
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
+- **Speculative page faults (SPF)** — page faults without holding the mmap lock. The 5.4
+  vendor port required resolving a `FAULT_FLAG_SPECULATIVE` bit collision with vendor
+  `FAULT_FLAG_INTERRUPTIBLE` (`0x200` -> `0x800`), initializing `vm_sequence` in
+  `vma_init()` for every VMA allocation path, and re-enabling the sysctl. Soaked with tens
+  of millions of speculative faults under `vma_hammer` and swap pressure.
+- **Multi-Gen LRU (MGLRU)** — ported from the working 5.4 QCOM backport, with three
+  integration defects fixed: missing mm registration hooks (fork/exec/exit/sched/rmap),
+  SPF's speculative fast path bypassing `lru_gen_enter_fault`/`exit_fault`, and
+  `lruvec_init()` never calling `lru_gen_init_lruvec()`. The runtime switch
+  `/sys/kernel/mm/lru_gen/enabled` is enabled at boot (`0x0003`).
+- **ZRAM multi-compression** — fast `lzo-rle` primary stream with background `zstd`
+  recompression of idle pages; `zstd` remains selectable as a secondary stream for ratio.
+  Streaming recompress frees the old slot correctly and keeps every `zcomp_stream_get()`
+  paired. Measured `-11.2%` compressed footprint after recompress at negligible swap-out
+  cost.
+- **Swap/memory policy** — `vm.swappiness=130`, F2FS and ext4 support, MGLRU-compatible
+  memcg accounting, `process_mrelease`-aware `exit_mmap`.
 
-        Bug: 135791357
-        Link: https://lore.kernel.org/lkml/20190619171517.GA17557@someone.com/
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
+### CPU, RCU & power efficiency
 
-## Requirements for Android-specific patches: `ANDROID:`
+- **Lazy RCU (`CONFIG_RCU_LAZY`)** — ported from AOSP `android14-6.1` to the 5.4 RCU
+  layout: `call_rcu()` callbacks batch in the no-CB bypass list and flush on a 10 s timer,
+  on memory pressure (lazy RCU shrinker), or on list growth, so idle systems start fewer
+  grace periods. `call_rcu_hurry()` and suspend/resume PM notifiers bypass laziness.
+  Paired with `rcu_nocbs=0-7` (all CPUs offloaded). Stress-verified with 240 s concurrent
+  `vma_hammer` + `memstress 3072` + `futex_waitv`/`process_mrelease` loops and a forced
+  deep suspend/resume cycle: 0 RCU stalls, 0 BUG/WARN.
+- **Timers & idle** — `HZ=300` with the `TEO` cpuidle governor (was `HZ=250` + menu),
+  deep suspend by default (`mem_sleep_default = PM_SUSPEND_MEM`), 300 MHz minimum idle
+  frequency on the little cluster.
+- **Networking** — BBR default TCP congestion control (BBRv3 also available), `fq_codel`
+  default qdisc with CAKE available, `tcp_fastopen=3`, `tcp_slow_start_after_idle=0`,
+  `AF_ALG` enabled.
+- **GPU** — KGSL I/O coherency on by default (`CONFIG_QCOM_KGSL_IOCOHERENCY_DEFAULT`).
+- **UFS** — 20 ms auto-hibern8 window (was 5 ms) and the UFS IRQ pinned to a Gold core
+  with `IRQ_NO_BALANCING`, so userspace IRQ balancing cannot rewrite the mask.
 
-- If the patch is fixing a bug to Android-specific code
-    - tag the patch subject with `ANDROID:`
-    - add a `Fixes:` tag that cites the patch with the bug
-    - Example:
-```
-        ANDROID: fix android-specific bug in foobar.c
+### Storage, I/O & touch latency
 
-        This is the detailed description of the important fix
+- **UFS IRQ affinity** — runtime-proven on 4k random reads; the kernel-owned Gold affinity
+  keeps the gain with `vendor.msm_irqbalance` running. KGSL/touch IRQs are deliberately
+  left unpinned (pinning them to Gold measured worse frame times).
+- **F2FS** — `lookup_mode=hash|linear` mount option (`hash` default), background GC runs
+  at `SCHED_IDLE` / `IOPRIO_CLASS_IDLE`, linear lookup remains available for experimentation.
+- **Touch** — Goodix touch IRQ thread runs at RT priority 70 with a touch-only PM-QoS
+  latency hold while a finger is down.
+- **Block layer** — `mq-deadline` default with `Kyber` and `BFQ` alternatives available;
+  ADIOS 3.3.0 and SSG are built as optional schedulers (tested, stable, no default win).
+- **Arm64 routines** — `memcpy`/`memmove` backported from upstream v6.6 Arm
+  optimized-routines; `memset`, `clear_page`, `copy_page` were already modern.
 
-        Fixes: 1234abcd2468 ("foobar: add cool feature")
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
+### Modern syscall backports
 
-- If the patch is a new feature
-    - tag the patch subject with `ANDROID:`
-    - add a `Bug:` tag with the Android bug (required for android-specific features)
+- **`process_mrelease` (448)** — lets lmkd free a dying process's address space without
+  waiting for it to run. Includes the reaper/`exit_mmap` race fixes (`exit_mmap` nils
+  `mm->mmap` and sets `MMF_OOM_SKIP`; reaper rechecks `MMF_OOM_SKIP` under `mmap_sem`).
+  Stress-tested with 8-thread reap races over 64/256 MiB children: 239/240 and 79/80
+  successful reaps, only expected `ESRCH`, 0 BUG/WARN.
+- **`futex_waitv` (449)** — ARM64 vector futex wait with key-ref and timer leak fixes;
+  Wines and game emulation benefit. Verified multi-wait wake at the expected index.
+- **`faccessat2` (439)** — `do_faccessat()` gains flags (`AT_EACCESS`,
+  `AT_SYMLINK_NOFOLLOW`, `AT_EMPTY_PATH`); legacy `faccessat`/`access` pass 0 and are
+  unchanged. Verified dangling-symlink follow/nofollow, empty-path fd, and bad-flags
+  `EINVAL`.
 
-# Vibrator driver for HHG device
-## How to merge the driver into kernel source tree
+### Containers, root & compatibility
 
- 1. Copy \${this_project}/drivers/hid/hid-aksys.c into \${your_kernel_root}/drivers/hid/
+- **BakaSU main** (UAPI 6) with SUSFS inline hooks in `onikernel-susfs` and manual-hook
+  KernelSU in `onikernel`.
+- Containers and namespace support: `USER_NS`, `PID_NS`, `MEMCG` (with the
+  `shrink_slab` NULL-memcg guard), `CGROUP_PIDS`, `BINFMT_MISC`, `MACVLAN`, `IPVLAN`.
+- **NoMount** 2.3.1, **Baseband-guard**, `TMPFS_XATTR` / `TMPFS_POSIX_ACL` (meta-overlayfs
+  and Mountify compatible), `PREEMPT`.
+- Recovery-safe installation: only `boot.img` is replaced; `dtbo` and `vendor_boot` stay
+  stock. A/B slots supported.
 
- 2. Compare and merge \${this_project}/drivers/hid/hid-ids.h into \${your_kernel_root}/drivers/hid/hid-ids.h :
- Add the following code before the last line of this file
+### Security trade-off note
 
-    ```c
-		#define USB_VENDER_ID_QUALCOMM  0x0a12
-		#define USB_VENDER_ID_TEMP_HHG_AKSY 0x1234
-		#define USB_PRODUCT_ID_AKSYS_HHG  0x1000
-    ```
+Several runtime hardening features are intentionally disabled to remove measurable
+per-allocation and syscall overhead: `INIT_STACK_NONE` (instead of
+`INIT_STACK_ALL_ZERO`), `HARDENED_USERCOPY` off, `SLAB_FREELIST_HARDENED` and
+`SLAB_FREELIST_RANDOM` off, and `SHUFFLE_PAGE_ALLOCATOR` off. These are real exploit
+mitigations, not dead code. The combined measured gain included memcpy/memory bandwidth
++5.1%, string bandwidth +6.9%, open ENOENT -10.7%, open /dev/null -4.8%, getpid -5.5%,
+AES-CBC +6.2%, SHA-256 +4.2%, and idle fault cost -29%. That speed is real, and so is the
+more permissive security posture — it is a deliberate choice for this device, not an
+accident of the build.
 
- 3. Merge \${this_project}/drivers/hid/Kconfig into \${your_kernel_root}/drivers/hid/Kconfig :
-Add the following code before the last line of this file
+## Benchmarks
 
-		config HID_AKSYS_QRD
-    		tristate "AKSys gamepad USB adapter support"
-    		depends on HID
-    		---help---
-    		Support for AKSys gamepad USB adapter
+All numbers below were measured on the target `veux` unit with the same benchmark harness.
+Sessions use fresh boots, alternate the two images, and verify the running kernel release
+string each round. Values are medians unless noted.
 
-    	config AKSYS_QRD_FF
-    		bool "AKSys gamepad USB adapter force feedback support"
-    		depends on HID_AKSYS_QRD
-    		select INPUT_FF_MEMLESS
-    		---help---
-    		Say Y here if you have a AKSys gamepad USB adapter and want to
-    		enable force feedback support for it.
-    		
- 4. Merge \${this_project}/drivers/hid/Makefile into \${your_kernel_root}/drivers/hid/Makefile :
- Add the following code at the end of this file
+### Stacked feature build vs plain `-O2` baseline
 
-		obj-$(CONFIG_HID_AKSYS_QRD)	+= hid-aksys.o
-		
- 5. Modify your kernel's default build configuration file. Add the following two lines:
+`n=5` alternating fresh boots. Baseline is the same tree and defconfig compiled at plain
+`-O2` without the feature stack; the stacked build adds PGO, SPF, MGLRU, ZRAM
+multi-compression, UFS/touch/F2FS tuning, and the config wins above.
 
-        CONFIG_HID_AKSYS_QRD=m
-        CONFIG_AKSYS_QRD_FF=y
+| metric | plain `-O2` baseline | stacked feature build | delta |
+|---|---:|---:|---:|
+| 4k random read IOPS | 7215.6 | **9917.9** | **+37.4%** |
+| memstress touch MiB/s | 1034.0 | **2286.2** | **+121%** |
+| press fault cost µs | 6.27 | **1.80** | **-71.3%** |
+| press max jitter ms | 6.72 | **3.61** | **-46.3%** |
+| Settings cold launch ms | 354 | **315** | **-11.0%** |
+| open ENOENT ns | 1040.4 | **918.5** | **-11.7%** |
+| open /dev/null ns | 1660.1 | **1464.8** | **-11.8%** |
+| seq read MiB/s | 409.4 | **460.3** | **+12.5%** |
+| AES-CBC MiB/s | 2895.6 | **2988.2** | **+3.2%** |
+| SHA-256 MiB/s | 1240.4 | **1259.1** | **+1.5%** |
+| memcpy bandwidth MiB/s | 10474.1 | **10652.0** | **+1.7%** |
+| idle max jitter ms | 0.606 | **0.349** | **-42%** |
+| getpid ns | 173.6 | **170.6** | **-1.7%** |
+| int 1T/4T/8T Mops/s | 2195 / 6774 / 11487 | **2205 / 6795 / 11483** | wash |
+| string bandwidth MiB/s | 38075 | **38093** | wash |
+| seq write MiB/s | 142.35 | **142.15** | wash |
+
+Honest notes:
+
+- The table was measured on the stacked feature build before lazy RCU was added. A
+  post-lazy spot pass reproduces the key numbers within device noise: open ENOENT 919 ns,
+  4k random read 9680 IOPS, seq read 471 MiB/s, AES-CBC 2948 MiB/s, SHA-256 1261 MiB/s.
+- `lat_ns` (pointer chase) and `idle_us_per_fault` swing ±20% between runs on this device;
+  they are noise-dominated and not claimed as wins.
+- `seq write` is dominated by F2FS GC state and is the noisiest number in the suite.
+- The comparison isolates the feature stack against the same tree at plain `-O2`; it is
+  not a stock-ROM comparison.
+
+### Subsystem attribution highlights
+
+**MGLRU working-set retention** — runtime toggle via
+`/sys/kernel/mm/lru_gen/enabled` (`0x0003` vs `0x0000`), `n=6` per configuration. A
+foreground workload touches a 700 MiB hot set every 250 ms while a background streamer
+churns 3 GiB (anon cycle + 512 MiB file rewrite), forcing ZRAM reclaim.
+
+| metric (median) | MGLRU off | MGLRU on | delta |
+|---|---:|---:|---:|
+| pass latency p50 ms | 80.7 | 85.8 | +6.3% |
+| pass latency p95 ms | 113.9 | 121.1 | +6.3% |
+| worst-case pass latency ms | 955.9 | **147.2** | **-84.6% (6.5x lower)** |
+| major faults | 121,214 | **12** | **-99.99%** |
+
+MGLRU keeps the hot working set resident under sustained background churn: roughly four
+orders of magnitude fewer major faults and 6.5x lower worst-case tail latency for a ~5%
+median-latency cost. `min_ttl_ms=1000` measured nothing over `0` and is not baked in.
+
+**ZRAM multi-compression** — heavy 3 GiB swap tests across two samples:
+
+| measurement | result |
+|---|---|
+| primary `lzo-rle` compression ratio | 3.25-3.28 |
+| `lz4` compression ratio | 3.12-3.39 |
+| heavy swap-out, `lzo-rle` | 1198 / 1384 ms (fastest in both samples) |
+| heavy swap-out, `lz4` | 1516 / 1973 ms |
+| background `zstd` recompression | **-11.2% compressed footprint** after recompress |
+| `zstd` ratio (secondary stream) | ~5.0 (highest ratio, slowest) |
+
+**PGO at `-O2` (standalone, vs plain `-O2`)** — `n=3` round-robin runs, same tree and
+defconfig, widened 11,797-function profile, no other feature stack.
+
+| metric | plain `-O2` | `-O2` + PGO | delta |
+|---|---:|---:|---:|
+| open /dev/null ns | 1633.2 | **1426.3** | **-12.7%** |
+| open ENOENT ns | 1050.1 | **929.5** | **-11.5%** |
+| AES-CBC MiB/s | 2762.5 | **2914.9** | **+5.5%** |
+| SHA-256 MiB/s | 1206.9 | **1255.3** | **+4.0%** |
+| memcpy bandwidth MiB/s | 10928.6 | **11327.2** | **+3.6%** |
+| pointer chase `lat_ns` | 10.13 | **9.86** | **-2.7%** |
+| Settings cold launch ms | 329 | **315** | **-4.3%** |
+| 4k random read IOPS | 6949.2 | 6999.5 | +0.7% |
+| press fault cost µs | 4.947 | 4.919 | -0.6% |
+
+Noisy metrics (`string` bandwidth, 8-thread integer throughput) swing 20-30% within a
+single configuration and are not claimed as wins or losses.
+
+### Tested & rejected
+
+Every item below was built and measured; none of the losing changes are in the shipped
+default path.
+
+| experiment | result | verdict |
+|---|---|---|
+| Maple Tree VMA replacement (wholesale 6.1/VectorKernel port) | Booted with SPF re-integrated and 0 mirror mismatches across ~100M VMA mutations, but lost the `n=5` A/B: string -17.6%, open /dev/null +14.5% slower, 4k random read -7.2%, vma ops -8%, memstress touch -34%, press max jitter +30% | Rejected; vendor rbtree + cached gap pointers kept |
+| THP `madvise` | Stable over 2x2000 `MADV_PAGEOUT` rounds; 512 MiB probe 2x faster fault-in, 170x fewer faults, but general bench within noise and the historical `isolate_lru_page` crash under THP was never root-caused | Not merged; THP stays off |
+| schedutil rate-limit sweep (Gold) | rate 0/500/2000 µs and iowait-boost off: launches 305 / 301 / 309 / 292 ms, jitter cost 1.37 / 1.87 / 1.78 / 1.96 µs | All within noise; stock kept |
+| F2FS `lookup_mode=linear` | Alternative to hash default; no measurable difference with process-level timing tools | Hash default kept; linear remains a mount option |
+| LZ4 fast decode loop (upstream v1.9.2 backport) | Initially misattributed to the THP crash; reapplied, stable, no measurable gain in forced-swap test | Kept as upstream-clean code; no gain claimed |
+| Kyber I/O scheduler | Tunables swept; latency-percentile benchmark neutral vs `mq-deadline` | Option kept, default unchanged |
+| BORE scheduler | Boots; `sched_bore` A/B under 8 CPU hogs: 325 ms vs 318 ms launch median | No gain; reverted |
+| `sched_energy_aware` on/off | 335 ms vs 341 ms median launch | No difference |
+| ADIOS 3.3.0 (ported 6.12 -> 5.4) | First runtime switch panicked (NULL deref on flush completion); fixed with an `RQF_ELVPRIV` guard; stable, no measurable gain | Option only; not default |
+| SSG (Samsung, via OnePlus sm8650 tree) | Builds and runs clean; fixed a port defect that made it the silent default; no measurable gain | Option only; not default |
+| mq-deadline tunables + read-ahead/depth sweep | Every deviation neutral-to-worse | Defaults kept |
+| BOLT | No device `perf`; cross-built perf fails against available sysroots; LTO + BOLT is also a poor fit | Blocked; not attempted in-tree |
+| FUSE passthrough | Already built into this tree (`passthrough.c` is unconditional in `fuse-y`) | Nothing to port |

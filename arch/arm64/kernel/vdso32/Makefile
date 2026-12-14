@@ -146,6 +146,9 @@ obj-y += vdso.o
 extra-y += vdso.lds
 CPPFLAGS_vdso.lds += -P -C -U$(ARCH)
 
+# The 32-bit compat vDSO is linked separately from vmlinux.
+PGO_PROFILE := n
+
 # Force dependency (vdso.s includes vdso.so through incbin)
 $(obj)/vdso.o: $(obj)/vdso.so
 
