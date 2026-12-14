@@ -4,7 +4,7 @@ Kernel **5.4.302** for the Redmi Note 11 Pro 5G (`veux`, SM6375 / Blair), Androi
 Built with AOSP clang 19.0.1 (r536225), full LTO, **`-O2` + PGO** (widened 11,797-function
 profile, refreshed with an `mm`-chunk collection), and `-march=armv8.2-a+dotprod`.
 
-Both variants come from the **single unified branch `main`** (kernel commit `0babd84d`),
+Both variants come from the **single unified branch `main`** (kernel commit `b152d068`),
 toggled at build time:
 
 - **`VARIANT=susfs`** → `onikernel-susfs`: BakaSU main (UAPI 6, version code 35300) +
@@ -14,15 +14,15 @@ toggled at build time:
 
 Verified release images:
 
-- `onikernel-susfs`: `5.4.302-onikernel-susfs/0babd84d`, 44.80 MiB
-- `onikernel`: `5.4.302-onikernel/0babd84d`, 42.47 MiB
+- `onikernel-susfs`: `5.4.302-onikernel-susfs/b152d068`, 44.80 MiB
+- `onikernel`: `5.4.302-onikernel/b152d068`, 42.47 MiB
 
 ## Downloads (v2.0)
 
 | variant | zip | SHA-256 |
 |---|---|---|
-| `onikernel-susfs` | `onikernel-susfs-veux-v20.zip` | `08faa63b2ae62ba4043c16a17097e7a2aa4f4c68f456005db6c2f2e815d0ecb8` |
-| `onikernel` | `onikernel-veux-v20.zip` | `90ac804a31415825676299d518c4f5214223f7d644e77521cf02dec16865c9e3` |
+| `onikernel-susfs` | `onikernel-susfs-veux-v20.zip` | `51d0e552641b5e400b9dc61b1682f80dd9a2069ed0d46bb9e7da20c7178e9213` |
+| `onikernel` | `onikernel-veux-v20.zip` | `19e8f5a1701a6578149197818e216aa1d3f5e8e10066c7d5b6ec8be5eb2657e3` |
 
 Companion checksum files: `onikernel-susfs-veux-v20.zip.sha256` and
 `onikernel-veux-v20.zip.sha256`. Verify from the same directory:
@@ -149,6 +149,10 @@ Android 13-16.
 - Both released images boot-verified: `enable_rcu_lazy=Y`, MGLRU `0x0003`,
   `speculative_page_fault=1`, syscalls 448/449/439 wired and functional, 0 BUG/Oops/RCU
   stalls, memory stress clean.
+- Stock-vendor_boot OOB check on both images: with the unmodified stock `vendor_boot_b`
+  DTB (`7ac862b5...`), `policy0` exposes `300000-1804800` (min `300000`), gold
+  `691200-2208000`, and blair topology reports package `0` / core `6` / siblings `0-7`;
+  lazy RCU, MGLRU, SPF, syscalls and memory stress all pass with no vendor_boot change.
 
 ### Base, Containers & Compatibility
 
