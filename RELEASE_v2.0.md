@@ -31,22 +31,24 @@ Companion checksum files: `onikernel-susfs-veux-v20.zip.sha256` and
 sha256sum -c onikernel-susfs-veux-v20.zip.sha256 onikernel-veux-v20.zip.sha256
 ```
 
+Fastboot boot images attached to the release: `onikernel-susfs-veux-boot.img` and
+`onikernel-veux-boot.img`.
+
 ## Installation
 
-1. **Recovery (recommended)** — boot OrangeFox/TWRP and sideload:
+1. **Recovery (recommended)** — boot a custom recovery with USB sideload support
+   (OrangeFox/TWRP) and run:
 
    ```bash
    adb sideload onikernel-susfs-veux-v20.zip   # or onikernel-veux-v20.zip
    ```
 
-   The zip can also be flashed from internal storage. If you need the recovery image
-   with the fixed dtb and USB sideload fix, flash it to `vendor_boot` first:
-   `fastboot flash vendor_boot OrangeFox-R12.0-veux-onikernel-20261209.img`.
+   The zip can also be flashed directly from internal storage.
 
 2. **Fastboot** — flash the boot image for the chosen variant:
 
    ```bash
-   fastboot flash boot onikernel-susfs-veux-boot.img   # or onikernel-nonsusfs-veux-boot.img
+   fastboot flash boot onikernel-susfs-veux-boot.img   # or onikernel-veux-boot.img
    fastboot reboot
    ```
 
@@ -123,8 +125,8 @@ Android 13-16.
 - **Arm64 routines**: `memcpy`/`memmove` backported from upstream v6.6 Arm
   optimized-routines (measured neutral, kept as upstream-clean); `memset`, `clear_page`,
   `copy_page` were already modern.
-- `mq-deadline` default block scheduler with Kyber and BFQ options; ADIOS 3.3.0 and SSG
-  are built as optional schedulers (stable, no measurable default win).
+- `mq-deadline` default block scheduler; Kyber is available, and ADIOS 3.3.0 / SSG are
+  built as optional schedulers (stable, no measurable default win).
 
 ### Modern Syscall Backports
 

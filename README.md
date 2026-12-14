@@ -30,10 +30,10 @@ the kernel release string also carries the short git commit of the built tree.
   device-collected profile covering 11,797 functions across mm, VFS/fs, block/sched/locking,
   f2fs/ext4, kernel core/RCU/IRQ, and crypto/lib/arm64 (refreshed with additional `mm`-chunk
   collection). PGO is used at `-O2`, the optimization level it was designed around.
-- **Config hygiene**: `build_onikernel.sh` always starts from a fresh `veux_defconfig`,
-  applies explicit `scripts/config` toggles (`RCU_LAZY`, `LRU_GEN`, `LRU_GEN_ENABLED`,
-  `ZRAM_MULTI_COMP`, KernelSU hook method, `LOCALVERSION`), runs `olddefconfig`, and
-  hard-asserts the resolved options before compiling. A stale `out/.config` cannot slip
+- **Config hygiene**: release builds always start from a fresh `veux_defconfig`, apply
+  explicit `scripts/config` toggles (`RCU_LAZY`, `LRU_GEN`, `LRU_GEN_ENABLED`,
+  `ZRAM_MULTI_COMP`, KernelSU hook method, `LOCALVERSION`) through `olddefconfig`, and
+  hard-assert the resolved options before compiling. A stale `out/.config` cannot slip
   into a release.
 - **Single source tree**: both kernel variants share the same source, syscall table,
   memory-management stack, and driver fixes. The non-SUSFS build is audited to contain
@@ -129,8 +129,8 @@ the profile is only an optimization input and does not change feature behavior.
   at `SCHED_IDLE` / `IOPRIO_CLASS_IDLE`, linear lookup remains available for experimentation.
 - **Touch** — Goodix touch IRQ thread runs at RT priority 70 with a touch-only PM-QoS
   latency hold while a finger is down.
-- **Block layer** — `mq-deadline` default with `Kyber` and `BFQ` alternatives available;
-  ADIOS 3.3.0 and SSG are built as optional schedulers (tested, stable, no default win).
+- **Block layer** — `mq-deadline` default; Kyber is available, and ADIOS 3.3.0 / SSG are
+  built as optional schedulers (tested, stable, no default win).
 - **Arm64 routines** — `memcpy`/`memmove` backported from upstream v6.6 Arm
   optimized-routines; `memset`, `clear_page`, `copy_page` were already modern.
 
