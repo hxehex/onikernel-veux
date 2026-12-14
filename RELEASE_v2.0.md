@@ -24,11 +24,13 @@ Verified release images:
 | `onikernel-susfs` | `onikernel-susfs-veux-v20.zip` | `51d0e552641b5e400b9dc61b1682f80dd9a2069ed0d46bb9e7da20c7178e9213` |
 | `onikernel` | `onikernel-veux-v20.zip` | `19e8f5a1701a6578149197818e216aa1d3f5e8e10066c7d5b6ec8be5eb2657e3` |
 
-Companion checksum files: `onikernel-susfs-veux-v20.zip.sha256` and
-`onikernel-veux-v20.zip.sha256`. Verify from the same directory:
+Companion checksum files: `onikernel-susfs-veux-v20.zip.sha256`,
+`onikernel-veux-v20.zip.sha256`, `onikernel-susfs-veux-boot.img.sha256`, and
+`onikernel-veux-boot.img.sha256`. Verify all four from the same directory:
 
 ```bash
-sha256sum -c onikernel-susfs-veux-v20.zip.sha256 onikernel-veux-v20.zip.sha256
+sha256sum -c onikernel-susfs-veux-v20.zip.sha256 onikernel-veux-v20.zip.sha256 \
+  onikernel-susfs-veux-boot.img.sha256 onikernel-veux-boot.img.sha256
 ```
 
 Fastboot boot images attached to the release: `onikernel-susfs-veux-boot.img` and
