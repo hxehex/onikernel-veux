@@ -9,6 +9,10 @@ and experiments that lose stay documented instead of being quietly kept. The res
 compact, modernized 5.4 tree tuned for sustained responsiveness, memory pressure, storage
 latency, and idle efficiency.
 
+See the [latest release](https://github.com/hxehex/onikernel-veux/releases/latest) for
+downloads and installation instructions. GitHub shows the SHA-256 digest beside each
+file under **Assets**.
+
 ## Variants — one branch, one config toggle
 
 Both releases are built from the single `main` branch. There are no parallel variant
