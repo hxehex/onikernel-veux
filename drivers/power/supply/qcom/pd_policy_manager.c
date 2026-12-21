@@ -548,12 +548,12 @@ static bool usbpd_get_pps_status(struct usbpd_pm *pdpm)
 				ret = usbpd_set_iio_channel(pdpm, APDO, APDO_MAX_VOLT, pdpm->apdo_max_volt);
 				if (ret < 0) {
 					pr_err("set APDO_MAX_VOLT fail(%d)\n", ret);
-					return ret;
+					return false;
 				}
 				ret = usbpd_set_iio_channel(pdpm, APDO, APDO_MAX_CURR, pdpm->apdo_max_curr);
 				if (ret < 0) {
 					pr_err("set APDO_MAX_CURR fail(%d)\n", ret);
-					return ret;
+					return false;
 				}
             }
     }
@@ -676,6 +676,10 @@ static int usbpd_pm_set_swchg_cap(struct usbpd_pm *pdpm, u32 aicr)
 
 	//set ichg
 	/* 90% charging efficiency */
+	if (!pdpm->cp.vbat_volt) {
+		pr_err("invalid vbat voltage: 0\n");
+		return -EINVAL;
+	}
 	ichg = (90 * pdpm->cp.vbus_volt * aicr / 100) / pdpm->cp.vbat_volt;
 	ret = usbpd_set_iio_channel(pdpm, MAIN, MAIN_CHAGER_CURRENT, ichg);
 	if (ret < 0) {
@@ -1611,12 +1615,16 @@ static int usbpd_pm_sm(struct usbpd_pm *pdpm)
     static int tune_vbus_retry;
     static bool stop_sw;
     static bool recover;
-    int bat_temp;
+    int bat_temp = 0;
     int therm_curr = 0;
     union power_supply_propval val = {0,};
 
-    usbpd_get_iio_channel(pdpm, BMS, BMS_THERM_CURR,&therm_curr);
-    usbpd_get_iio_channel(pdpm, BMS, BMS_TEMP_NOW, &bat_temp);
+    if (usbpd_get_iio_channel(pdpm, BMS, BMS_THERM_CURR, &therm_curr) < 0)
+        therm_curr = 0;
+    if (usbpd_get_iio_channel(pdpm, BMS, BMS_TEMP_NOW, &bat_temp) < 0) {
+        pr_err("failed to read BMS temperature, retrying\n");
+        return 0;
+    }
 	pdpm->cp.batt_temp = bat_temp;
     if(pdpm->sw_psy) {
         ret = power_supply_get_property(pdpm->sw_psy, POWER_SUPPLY_PROP_CAPACITY, &val);
@@ -2149,7 +2157,7 @@ static int  usbpd_iio_init(struct usbpd_pm *pdpm)
 		return -ENOMEM;
 	pdpm->cp_sec_iio = devm_kcalloc(pdpm->dev,
 		ARRAY_SIZE(cp_sec_iio_chan_name), sizeof(*pdpm->cp_sec_iio), GFP_KERNEL);
-	if (!pdpm->cp_iio)
+	if (!pdpm->cp_sec_iio)
 		return -ENOMEM;
 	pdpm->bms_iio = devm_kcalloc(pdpm->dev,
 		ARRAY_SIZE(bms_iio_chan_name), sizeof(*pdpm->bms_iio), GFP_KERNEL);
@@ -2191,7 +2199,11 @@ static int usbpd_pm_probe(struct platform_device *pdev)
 
     __pdpm = pdpm;
 
-	usbpd_iio_init(pdpm);
+	if (usbpd_iio_init(pdpm)) {
+		__pdpm = NULL;
+		platform_set_drvdata(pdev, NULL);
+		return -ENOMEM;
+	}
 
   //  INIT_WORK(&pdpm->cp_psy_change_work, cp_psy_change_work);
     INIT_WORK(&pdpm->usb_psy_change_work, usb_psy_change_work);
@@ -2221,11 +2233,18 @@ static int usbpd_pm_remove(struct platform_device *pdev)
 {
 	struct usbpd_pm *pdpm = platform_get_drvdata(pdev);
 
-	power_supply_unreg_notifier(&__pdpm->nb);
-	cancel_delayed_work(&__pdpm->pm_work);
-//	cancel_work_sync(&__pdpm->cp_psy_change_work);
-	cancel_work_sync(&__pdpm->usb_psy_change_work);
-	kfree(pdpm);
+	if (!pdpm)
+		return 0;
+	cancel_delayed_work_sync(&pdpm->tcp_work);
+	if (pdpm->tcpc)
+		unregister_tcp_dev_notifier(pdpm->tcpc, &pdpm->tcp_nb,
+					    TCP_NOTIFY_TYPE_USB);
+	power_supply_unreg_notifier(&pdpm->nb);
+	cancel_delayed_work_sync(&pdpm->pm_work);
+	cancel_delayed_work_sync(&pdpm->pd_work);
+	cancel_work_sync(&pdpm->usb_psy_change_work);
+	if (__pdpm == pdpm)
+		__pdpm = NULL;
 	return 0;
 }
 

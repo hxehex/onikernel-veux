@@ -1929,6 +1929,8 @@ static int ln8000_probe(struct i2c_client *client, const struct i2c_device_id *i
 		struct iio_dev *indio_dev;
 
 		indio_dev = devm_iio_device_alloc(&client->dev, sizeof(*info));
+		if (!indio_dev)
+			return -ENOMEM;
 		info = iio_priv(indio_dev);
 		info->indio_dev = indio_dev;
 #else
@@ -1949,14 +1951,12 @@ static int ln8000_probe(struct i2c_client *client, const struct i2c_device_id *i
 
         info->dev_role = ln8000_get_dev_role(client);
         if (IS_ERR_VALUE((unsigned long)info->dev_role)) {
-                kfree(info);
                 return -EINVAL;
         }
 
         info->pdata = devm_kzalloc(&client->dev, sizeof(struct ln8000_platform_data), GFP_KERNEL);
         if (info->pdata == NULL) {
                 ln_err("fail to alloc devm for ln8000_platform_data\n");
-                kfree(info);
                 return -ENOMEM;
         }
         info->dev = &client->dev;
@@ -2007,7 +2007,6 @@ static int ln8000_probe(struct i2c_client *client, const struct i2c_device_id *i
                         client->irq, ret);
                         goto err_wakeup;
                 }
-                enable_irq_wake(client->irq);
         } else {
                 ln_info("don't support isr(irq=%d)\n", info->client->irq);
         }
@@ -2027,7 +2026,6 @@ static int ln8000_probe(struct i2c_client *client, const struct i2c_device_id *i
 err_wakeup:
 #ifdef CONFIG_WT_QGKI
         if (client->irq) {
-                free_irq(client->irq, info);
                 if (info->pdata->irq_gpio) {
                         gpiod_put(info->pdata->irq_gpio);
                 }
@@ -2044,8 +2042,6 @@ err_cleanup:
         mutex_destroy(&info->i2c_lock);
         mutex_destroy(&info->irq_lock);
 err_devmem:
-        kfree(info->pdata);
-        kfree(info);
 
         return ret;
 }
@@ -2060,7 +2056,6 @@ static int ln8000_remove(struct i2c_client *client)
 		
 #ifdef CONFIG_WT_QGKI
         if (client->irq) {
-                free_irq(client->irq, info);
                 if (info->pdata->irq_gpio) {
                         gpiod_put(info->pdata->irq_gpio);
                 }
@@ -2076,9 +2071,6 @@ static int ln8000_remove(struct i2c_client *client)
         mutex_destroy(&info->data_lock);
         mutex_destroy(&info->i2c_lock);
         mutex_destroy(&info->irq_lock);
-
-        kfree(info->pdata);
-        kfree(info);
 
         return 0;
 }

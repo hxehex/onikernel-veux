@@ -23,9 +23,9 @@
  * Note: These internal LLVM definitions must match the compiler version.
  * See llvm/include/llvm/ProfileData/InstrProfData.inc in LLVM's source code.
  *
- * This file describes raw profile format version 10, as emitted by clang 19
- * (LLVM 19). Version 9 added the MC/DC bitmap section and version 10 added
- * the vtable value profiling data, so both are part of the on-disk layout.
+ * This file describes raw profile format version 11, as emitted by clang 23
+ * (LLVM 23). Version 11 adds the uniform counter section and the
+ * OffloadDeviceWaveSize field to the per-function data.
  */
 
 #define LLVM_INSTR_PROF_RAW_MAGIC_64	\
@@ -47,7 +47,7 @@
 		 (u64)'R' << 8  |	\
 		 (u64)129)
 
-#define LLVM_INSTR_PROF_RAW_VERSION		10
+#define LLVM_INSTR_PROF_RAW_VERSION		11
 
 #define LLVM_INSTR_PROF_DATA_ALIGNMENT		8
 #define LLVM_INSTR_PROF_IPVK_FIRST		0
@@ -91,6 +91,9 @@ struct llvm_prf_header {
 	u64 padding_bytes_after_counters;
 	u64 num_bitmap_bytes;
 	u64 padding_bytes_after_bitmap_bytes;
+	u64 num_uniform_counters;
+	u64 padding_bytes_after_uniform_counters;
+	u64 uniform_counters_delta;
 	u64 names_size;
 	u64 counters_delta;
 	u64 bitmap_delta;
@@ -116,11 +119,13 @@ struct llvm_prf_data {
 	const u64 name_ref;
 	const u64 func_hash;
 	const void *counter_ptr;
+	const void *uniform_counter_ptr;
 	const void *bitmap_ptr;
 	const void *function_ptr;
 	void *values;
 	const u32 num_counters;
 	const u16 num_value_sites[LLVM_INSTR_PROF_IPVK_LAST + 1];
+	const u16 offload_device_wave_size;
 	const u32 num_bitmap_bytes;
 } __aligned(LLVM_INSTR_PROF_DATA_ALIGNMENT);
 
@@ -221,6 +226,7 @@ extern unsigned long prf_lock(void);
 extern void prf_unlock(unsigned long flags);
 
 /* Declarations for LLVM instrumentation. */
+void pgo_mark_ready(void);
 void __llvm_profile_instrument_target(u64 target_value, void *data, u32 index);
 void __llvm_profile_instrument_range(u64 target_value, void *data,
 				     u32 index, s64 precise_start,

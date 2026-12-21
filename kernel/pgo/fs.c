@@ -40,7 +40,7 @@ static inline unsigned long prf_get_padding(unsigned long size)
 }
 
 /*
- * Raw profile data format (version 10):
+ * Raw profile data format (version 11):
  *
  *	- llvm_prf_header
  *	- __llvm_prf_data
@@ -82,6 +82,9 @@ static void prf_fill_header(void **buffer)
 	header->num_bitmap_bytes = prf_bits_size();
 	header->padding_bytes_after_bitmap_bytes =
 		prf_get_padding(prf_bits_size());
+	header->num_uniform_counters = 0;
+	header->padding_bytes_after_uniform_counters = 0;
+	header->uniform_counters_delta = 0;
 	header->names_size = prf_names_size();
 	header->counters_delta = (u64)__llvm_prf_cnts_start -
 				 (u64)__llvm_prf_data_start;
@@ -382,7 +385,9 @@ static ssize_t reset_write(struct file *file, const char __user *addr,
 			   size_t len, loff_t *pos)
 {
 	struct llvm_prf_data *data;
+	unsigned long flags;
 
+	flags = prf_lock();
 	memset(__llvm_prf_cnts_start, 0, prf_cnts_size());
 	memset(__llvm_prf_bits_start, 0, prf_bits_size());
 
@@ -409,6 +414,7 @@ static ssize_t reset_write(struct file *file, const char __user *addr,
 			}
 		}
 	}
+	prf_unlock(flags);
 
 	return len;
 }
@@ -436,6 +442,7 @@ static int __init pgo_init(void)
 	if (!proc_create("reset", 0200, directory, &prf_reset_fops))
 		goto err_remove;
 
+	pgo_mark_ready();
 	pr_info("pgo: profile at /proc/pgo/profraw\n");
 	return 0;
 

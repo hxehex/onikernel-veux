@@ -33,6 +33,13 @@
  */
 static DEFINE_SPINLOCK(pgo_lock);
 static int current_node;
+static bool pgo_ready __read_mostly;
+
+void pgo_mark_ready(void)
+{
+	/* publish before instrumented code starts allocating value nodes */
+	smp_store_release(&pgo_ready, true);
+}
 
 unsigned long prf_lock(void)
 {
@@ -90,8 +97,18 @@ void __llvm_profile_instrument_target(u64 target_value, void *data, u32 index)
 	u8 values = 0;
 	unsigned long flags;
 
+	/*
+	 * Value profiling can run from early boot code (e.g. libfdt) before
+	 * pgo_init() has published /proc/pgo. Skip it until the profiler is
+	 * ready; count instrumentation remains active.
+	 */
+	if (!smp_load_acquire(&pgo_ready))
+		return;
+
 	if (!p || !p->values)
 		return;
+
+	flags = prf_lock();
 
 	counters = (struct llvm_prf_value_node **)p->values;
 	curr = counters[index];
@@ -99,6 +116,7 @@ void __llvm_profile_instrument_target(u64 target_value, void *data, u32 index)
 	while (curr) {
 		if (target_value == curr->value) {
 			curr->count++;
+			prf_unlock(flags);
 			return;
 		}
 
@@ -113,16 +131,14 @@ void __llvm_profile_instrument_target(u64 target_value, void *data, u32 index)
 	}
 
 	if (values >= LLVM_INSTR_PROF_MAX_NUM_VAL_PER_SITE) {
-		if (!min->count || !(--min->count)) {
+		if (min && (!min->count || !(--min->count))) {
 			curr = min;
 			curr->value = target_value;
 			curr->count++;
 		}
+		prf_unlock(flags);
 		return;
 	}
-
-	/* Lock when updating the value node structure. */
-	flags = prf_lock();
 
 	curr = allocate_node(p, index, target_value);
 	if (!curr)

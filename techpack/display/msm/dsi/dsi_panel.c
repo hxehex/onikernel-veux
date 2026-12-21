@@ -254,6 +254,7 @@ static int dsi_panel_reset(struct dsi_panel *panel)
 		}
 	}
 
+	usleep_range(10000, 10100);
 	if (r_config->count) {
 		rc = gpio_direction_output(r_config->reset_gpio,
 			r_config->sequence[0].level);
@@ -383,12 +384,15 @@ static int dsi_panel_power_off(struct dsi_panel *panel)
 		DSI_DEBUG("TWM Enabled, skip panel power off\n");
 		return rc;
 	}
-	if (gpio_is_valid(panel->reset_config.disp_en_gpio))
-		gpio_set_value(panel->reset_config.disp_en_gpio, 0);
 
 	if (gpio_is_valid(panel->reset_config.reset_gpio) &&
 					!panel->reset_gpio_always_on)
 		gpio_set_value(panel->reset_config.reset_gpio, 0);
+
+	usleep_range(11000, 11010);
+
+	if (gpio_is_valid(panel->reset_config.disp_en_gpio))
+		gpio_set_value(panel->reset_config.disp_en_gpio, 0);
 
 	if (gpio_is_valid(panel->reset_config.lcd_mode_sel_gpio))
 		gpio_set_value(panel->reset_config.lcd_mode_sel_gpio, 0);
@@ -3406,13 +3410,14 @@ static int dsi_panel_parse_esd_config(struct dsi_panel *panel)
 			gpio_to_irq(esd_config->esd_err_irq_gpio);
 		rc = gpio_request(esd_config->esd_err_irq_gpio,
 				  "esd_err_irq_gpio");
-		if (rc)
+		if (rc) {
 			pr_err("%s: Failed to get esd irq gpio %d (code: %d)",
 			       __func__, esd_config->esd_err_irq_gpio, rc);
-		else
+			esd_config->esd_err_irq_gpio = -EINVAL;
+			esd_config->esd_err_irq = -EINVAL;
+		} else {
 			gpio_direction_input(esd_config->esd_err_irq_gpio);
-
-		return 0;
+		}
 	}
 
 	esd_config->esd_enabled = utils->read_bool(utils->data,
@@ -4390,9 +4395,13 @@ int dsi_panel_set_lp1(struct dsi_panel *panel)
 		DSI_ERR("[%s] failed to send DSI_CMD_SET_LP1 cmd, rc=%d\n",
 		       panel->name, rc);
 
-	rc = dsi_panel_set_doze(panel, panel->bl_config.bl_level_nodim);
-	if (rc)
-		DSI_ERR("[%s] unable to set doze, rc=%d\n", panel->name, rc);
+	{
+		int doze_rc = dsi_panel_set_doze(panel,
+				panel->bl_config.bl_level_nodim);
+		if (doze_rc)
+			DSI_ERR("[%s] unable to set doze, rc=%d\n",
+				panel->name, doze_rc);
+	}
 exit:
 	mutex_unlock(&panel->panel_lock);
 	return rc;
@@ -4416,9 +4425,13 @@ int dsi_panel_set_lp2(struct dsi_panel *panel)
 		DSI_ERR("[%s] failed to send DSI_CMD_SET_LP2 cmd, rc=%d\n",
 		       panel->name, rc);
 
-	rc = dsi_panel_set_doze(panel, panel->bl_config.bl_level_nodim);
-	if (rc)
-		DSI_ERR("[%s] unable to set doze, rc=%d\n", panel->name, rc);
+	{
+		int doze_rc = dsi_panel_set_doze(panel,
+				panel->bl_config.bl_level_nodim);
+		if (doze_rc)
+			DSI_ERR("[%s] unable to set doze, rc=%d\n",
+				panel->name, doze_rc);
+	}
 exit:
 	mutex_unlock(&panel->panel_lock);
 	return rc;
@@ -4794,11 +4807,13 @@ int dsi_panel_enable(struct dsi_panel *panel)
 		panel->panel_initialized = true;
 
 	panel->dsi_refresh_flag = 60;
-	if (panel->cur_mode->timing.refresh_rate == 120) {
-		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_BC_120HZ);
-		if (unlikely(rc))
+	if (panel->cur_mode &&
+	    panel->cur_mode->timing.refresh_rate == 120) {
+		int bc_rc = dsi_panel_tx_cmd_set(panel,
+						DSI_CMD_SET_DISP_BC_120HZ);
+		if (unlikely(bc_rc))
 			DSI_ERR("[%s] failed to send DSI_CMD_SET_DISP_BC_120HZ cmd, rc=%d\n",
-				panel->name, rc);
+				panel->name, bc_rc);
 		else
 			panel->dsi_refresh_flag = 120;
 	}
@@ -4954,16 +4969,20 @@ inline void dsi_set_backlight_control(struct dsi_panel *panel)
 	u8 refresh_rate;
 	enum dsi_cmd_set_type cmd = DSI_CMD_SET_DISP_BC_60HZ;
 
-	if (likely(panel->cur_mode->timing.refresh_rate ==
-		   panel->dsi_refresh_flag))
-		return;
-
-	if (unlikely(!panel->panel_initialized)) {
+	if (unlikely(!panel || !panel->cur_mode)) {
 		DSI_ERR("Invalid params\n");
 		return;
 	}
 
 	mutex_lock(&panel->panel_lock);
+	if (unlikely(!panel->panel_initialized)) {
+		DSI_ERR("Invalid params\n");
+		goto out;
+	}
+
+	if (likely(panel->cur_mode->timing.refresh_rate ==
+		   panel->dsi_refresh_flag))
+		goto out;
 
 	refresh_rate = panel->cur_mode->timing.refresh_rate;
 
@@ -4982,4 +5001,7 @@ inline void dsi_set_backlight_control(struct dsi_panel *panel)
 	else
 		DSI_ERR("failed to send backlight control cmd %d, rc=%d\n",
 			refresh_rate, rc);
+	return;
+out:
+	mutex_unlock(&panel->panel_lock);
 }

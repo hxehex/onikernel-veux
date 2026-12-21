@@ -4,6 +4,13 @@
 
 #include <linux/blk-cgroup.h>
 
+#if !IS_ENABLED(CONFIG_BLK_CGROUP)
+static inline bool blkg_tryget(struct blkcg_gq *blkg)
+{
+	return false;
+}
+#endif
+
 struct ssg_request_info {
 	pid_t tgid;
 
@@ -52,6 +59,7 @@ struct ssg_data {
 	 * I/O context information for each request
 	 */
 	struct ssg_request_info *rq_info;
+	unsigned int rq_info_len;
 
 	/*
 	 * Statistics

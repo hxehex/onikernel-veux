@@ -908,7 +908,7 @@ int tcpci_dp_notify_config_done(struct tcpc_device *tcpc,
 #ifdef CONFIG_USB_PD_CUSTOM_VDM
 int tcpci_notify_uvdm(struct tcpc_device *tcpc, bool ack)
 {
-	struct tcp_notify tcp_noti;
+	struct tcp_notify tcp_noti = { 0 };
 	struct pd_port *pd_port = &tcpc->pd_port;
 
 	tcp_noti.uvdm_msg.ack = ack;

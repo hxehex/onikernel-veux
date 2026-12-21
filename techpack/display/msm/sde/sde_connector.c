@@ -3146,18 +3146,41 @@ struct drm_connector *sde_connector_init(struct drm_device *dev,
 		/* register esd irq and enable it after panel enabled */
 		if (dsi_display->panel &&
 		    dsi_display->panel->esd_config.esd_err_irq_gpio > 0) {
-			rc = request_threaded_irq(
+			unsigned long irqflags =
+				dsi_display->panel->esd_config.esd_err_irq_flags;
+			int irq_rc;
+
+			irqflags &= IRQF_TRIGGER_MASK;
+			if (!irqflags)
+				irqflags = IRQF_TRIGGER_FALLING;
+			irqflags |= IRQF_ONESHOT;
+
+			irq_rc = request_threaded_irq(
 				dsi_display->panel->esd_config.esd_err_irq,
 				NULL, esd_err_irq_handle,
-				dsi_display->panel->esd_config.esd_err_irq_flags,
+				irqflags,
 				"esd_err_irq", c_conn);
-			if (rc < 0)
-				pr_err("%s: request irq %d failed\n", __func__,
+			if (irq_rc < 0) {
+				pr_err("%s: request irq %d failed, rc=%d\n",
+				       __func__,
 				       dsi_display->panel->esd_config
-					       .esd_err_irq);
-			else
+					       .esd_err_irq,
+				       irq_rc);
+				if (dsi_display->panel->esd_config.esd_enabled)
+					pr_info("%s: falling back to ESD polling\n",
+						__func__);
+				else {
+					dsi_display->panel->esd_config
+						.esd_enabled = false;
+					pr_warn("%s: ESD IRQ unavailable and polling disabled\n",
+						__func__);
+				}
+				dsi_display->panel->esd_config
+					.esd_err_irq_gpio = -EINVAL;
+			} else {
 				pr_info("%s: Request esd irq succeed!\n",
 					__func__);
+			}
 		}
 	}
 

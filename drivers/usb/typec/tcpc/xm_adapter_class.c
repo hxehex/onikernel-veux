@@ -412,24 +412,18 @@ static ssize_t request_vdm_cmd_store(struct device *dev,
 {
 	struct adapter_device *adapter_dev = to_adapter_device(dev);
 	int cmd, ret;
-	unsigned char buffer[64];
-	unsigned char *data;
+	char buffer[65] = {0};
+	unsigned char data[40] = {0};
 	unsigned int count;
 	int i;
 
-	if (in_interrupt()) {
-		data = kmalloc(40, GFP_ATOMIC);
-		class_info("%s: kmalloc atomic ok.\n", __func__);
-	} else {
-		data = kmalloc(40, GFP_KERNEL);
-		class_info("%s: kmalloc kernel ok.\n", __func__);
-	}
-	memset(data, 0, 40);
-
-	ret = sscanf(buf, "%d,%s\n", &cmd, buffer);
+	ret = sscanf(buf, "%d,%64s", &cmd, buffer);
+	if (ret != 2)
+		return -EINVAL;
 	class_info("%s:cmd:%d, buffer:%s\n", __func__, cmd, buffer);
 
-	StringToHex(buffer, data, &count);
+	if (StringToHex(buffer, data, &count) < 0 || count > sizeof(data))
+		return -EINVAL;
 	class_info("%s:count = %d\n", __func__, count);
 
 	for (i = 0; i < count; i++)
@@ -440,7 +434,6 @@ static ssize_t request_vdm_cmd_store(struct device *dev,
 		adapter_dev->ops->request_vdm_cmd(adapter_dev,
 							cmd, data, count);
 	}
-	kfree(data);
 
 	return size;
 }

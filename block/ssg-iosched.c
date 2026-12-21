@@ -86,7 +86,7 @@ static inline struct ssg_request_info *ssg_rq_info(struct ssg_data *ssg,
 	if (unlikely(rq->internal_tag < 0))
 		return NULL;
 
-	if (unlikely(rq->internal_tag >= rq->q->nr_requests))
+	if (unlikely(rq->internal_tag >= ssg->rq_info_len))
 		return NULL;
 
 	return &ssg->rq_info[rq->internal_tag];
@@ -403,14 +403,16 @@ static void ssg_depth_updated(struct blk_mq_hw_ctx *hctx)
 	struct ssg_data *ssg = q->elevator->elevator_data;
 	struct blk_mq_tags *tags = hctx->sched_tags;
 	unsigned int depth = tags->bitmap_tags.sb.depth;
+	unsigned int len = max_t(unsigned int, depth, q->nr_requests);
 
 	ssg->congestion_threshold_rqs = depth * congestion_threshold / 100U;
 
 	kfree(ssg->rq_info);
-	ssg->rq_info = kmalloc_array(depth, sizeof(struct ssg_request_info),
+	ssg->rq_info = kmalloc_array(len, sizeof(struct ssg_request_info),
 			GFP_KERNEL | __GFP_ZERO);
 	if (ZERO_OR_NULL_PTR(ssg->rq_info))
 		ssg->rq_info = NULL;
+	ssg->rq_info_len = ssg->rq_info ? len : 0;
 
 	ssg_set_shallow_depth(ssg, tags);
 	sbitmap_queue_min_shallow_depth(&tags->bitmap_tags,
@@ -443,11 +445,11 @@ static unsigned int ssg_tgroup_shallow_depth(struct blk_mq_alloc_data *data)
 {
 	struct ssg_data *ssg = data->q->elevator->elevator_data;
 	pid_t tgid = task_tgid_nr(current->group_leader);
-	int nr_requests = data->q->nr_requests;
+	int nr_requests = ssg->rq_info_len;
 	int tgroup_rqs = 0;
 	int i;
 
-	if (unlikely(!ssg->rq_info))
+	if (unlikely(!ssg->rq_info || !ssg->rq_info_len))
 		return 0;
 
 	for (i = 0; i < nr_requests; i++)
@@ -545,6 +547,7 @@ static int ssg_init_queue(struct request_queue *q, struct elevator_type *e)
 			GFP_KERNEL | __GFP_ZERO);
 	if (ZERO_OR_NULL_PTR(ssg->rq_info))
 		ssg->rq_info = NULL;
+	ssg->rq_info_len = ssg->rq_info ? q->nr_requests : 0;
 
 	spin_lock_init(&ssg->lock);
 	spin_lock_init(&ssg->zone_lock);
@@ -681,8 +684,13 @@ static void ssg_prepare_request(struct request *rq, struct bio *bio)
 		rqi->tgid = task_tgid_nr(current->group_leader);
 
 		rcu_read_lock();
-		rqi->blkg = blkg_lookup(css_to_blkcg(curr_css()), rq->q);
-		ssg_blkcg_inc_rq(rqi->blkg);
+		{
+			struct blkcg_gq *blkg =
+				blkg_lookup(css_to_blkcg(curr_css()), rq->q);
+
+			rqi->blkg = blkg_tryget(blkg) ? blkg : NULL;
+			ssg_blkcg_inc_rq(rqi->blkg);
+		}
 		rcu_read_unlock();
 
 		blk_sec_stat_account_io_prepare(rq, &rqi->pio);
@@ -729,9 +737,14 @@ static void ssg_finish_request(struct request *rq)
 
 	rqi = ssg_rq_info(ssg, rq);
 	if (likely(rqi)) {
+		struct blkcg_gq *blkg = rqi->blkg;
+
 		rqi->tgid = 0;
 
-		ssg_blkcg_dec_rq(rqi->blkg);
+		if (blkg) {
+			ssg_blkcg_dec_rq(blkg);
+			blkg_put(blkg);
+		}
 		rqi->blkg = NULL;
 
 		blk_sec_stat_account_io_finish(rq, &rqi->pio);
@@ -758,12 +771,14 @@ static ssize_t ssg_var_show(int var, char *page)
 	return sprintf(page, "%d\n", var);
 }
 
-static void ssg_var_store(int *var, const char *page)
+static int ssg_var_store(int *var, const char *page)
 {
 	long val;
 
-	if (!kstrtol(page, 10, &val))
-		*var = val;
+	if (kstrtol(page, 10, &val))
+		return -EINVAL;
+	*var = val;
+	return 0;
 }
 
 #define SHOW_FUNCTION(__FUNC, __VAR, __CONV)				\
@@ -790,7 +805,10 @@ static ssize_t __FUNC(struct elevator_queue *e, const char *page, size_t count)	
 {									\
 	struct ssg_data *ssg = e->elevator_data;			\
 	int __data;							\
-	ssg_var_store(&__data, (page));					\
+	int __ret;							\
+	__ret = ssg_var_store(&__data, (page));				\
+	if (__ret)							\
+		return __ret;						\
 	if (__data < (MIN))						\
 		__data = (MIN);						\
 	else if (__data > (MAX))					\

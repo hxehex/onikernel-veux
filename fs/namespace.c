@@ -1309,6 +1309,13 @@ bypass_orig_flow:
 	return mnt;
 
  out_free:
+#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+	if (is_mnt_ksu_unshared) {
+		/* mnt_id is borrowed from old; never ida_free() it here */
+		free_vfsmnt(mnt);
+		return ERR_PTR(err);
+	}
+#endif
 	mnt_free_id(mnt);
 	free_vfsmnt(mnt);
 	return ERR_PTR(err);
@@ -4410,6 +4417,9 @@ struct vfsmount *susfs_get_non_sus_vfsmnt_from_vfsmnt(struct vfsmount *vfsmnt) {
 	if (!mnt->mnt.mnt_root || IS_ERR(mnt->mnt.mnt_root)) {
 		mntput(&mnt->mnt);
 		unlock_mount_hash();
+		/* preserve the documented refcount contract for callers */
+		mntget(vfsmnt);
+		dget(vfsmnt->mnt_root);
 		return vfsmnt;
 	}
 	dget(mnt->mnt.mnt_root);

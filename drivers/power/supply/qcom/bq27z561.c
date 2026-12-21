@@ -260,7 +260,7 @@ struct bq_fg_chip {
 	struct power_supply *usb_psy;
 	struct power_supply *batt_psy;
 	struct power_supply_desc fg_psy_d;
-	struct timeval suspend_time;
+	ktime_t suspend_time;
 
 	u8 digest[BATTERY_DIGEST_LEN];
 	bool verify_digest_success;
@@ -1852,8 +1852,11 @@ static const struct attribute_group fg_attr_group = {
 static int fg_dump_registers(struct bq_fg_chip *bq)
 {
 	int i;
-	int ret;
+	int ret = 0;
 	u16 val;
+
+	if (!(debug_mask & PR_REGISTER))
+		return 0;
 
 	for (i = 0; i < ARRAY_SIZE(fg_dump_regs); i++) {
 		ret = fg_read_word(bq, fg_dump_regs[i], &val);
@@ -2051,14 +2054,9 @@ out:
 	return 0;
 }
 
-static int calc_suspend_time(struct timeval *time_start, int *delta_time)
+static int calc_suspend_time(ktime_t time_start, int *delta_time)
 {
-	struct timeval time_now;
-
-	*delta_time = 0;
-
-	//do_gettimeofday(&time_now);
-	*delta_time = (time_now.tv_sec - time_start->tv_sec);
+	*delta_time = ktime_ms_delta(ktime_get_boottime(), time_start);
 	if (*delta_time < 0)
 		*delta_time = 0;
 
@@ -2379,7 +2377,8 @@ static void fg_monitor_workfunc(struct work_struct *work)
 	int rc;
 
 	if (!bq->old_hw) {
-		rc = fg_dump_registers(bq);
+		if (debug_mask & PR_REGISTER)
+			rc = fg_dump_registers(bq);
 		/*if (rc < 0)
 			return;*/
 		fg_update_status(bq);
@@ -2531,7 +2530,7 @@ static int qg_iio_read_raw(struct iio_dev *indio_dev,
 	static bool shutdown_delay_cancel;
 	static bool last_shutdown_delay;
 	int rc = 0;
-	int ret = 0, status;
+	int ret = 0, status = 0;
 	u16 flags;
 
 	*val1 = 0;
@@ -2618,9 +2617,11 @@ static int qg_iio_read_raw(struct iio_dev *indio_dev,
 				pr_err("vbat_mv %d bq->shutdown_delay = %d, shutdown_delay_enable = %d, batt_soc = %d\n",
 				vbat_mv, bq->shutdown_delay, bq->shutdown_delay_enable, bq->batt_soc);
 				if (bq->usb_psy) {
-					power_supply_get_property(bq->usb_psy,
-						POWER_SUPPLY_PROP_ONLINE, &pval);
-					status = pval.intval;
+					if (power_supply_get_property(bq->usb_psy,
+						POWER_SUPPLY_PROP_ONLINE, &pval) == 0)
+						status = pval.intval;
+					else
+						status = 0;
 				}
 				if (vbat_mv > SHUTDOWN_DELAY_VOL
 					&& !status) {
@@ -2856,11 +2857,12 @@ static int bq_fg_probe(struct i2c_client *client,
 	struct iio_dev *indio_dev;
 
 	indio_dev = devm_iio_device_alloc(&client->dev, sizeof(*bq));
+	if (!indio_dev)
+		return -ENOMEM;
 	bq = iio_priv(indio_dev);
-	bq->indio_dev = indio_dev;
-
 	if (!bq)
 		return -ENOMEM;
+	bq->indio_dev = indio_dev;
 
 	bq->dev = &client->dev;
 	bq->client = client;
@@ -2908,8 +2910,8 @@ static int bq_fg_probe(struct i2c_client *client,
 
 	g_bq = bq;
 	bq->regmap = devm_regmap_init_i2c(client, &i2c_bq27z561_regmap_config);
-	if (!bq->regmap)
-		return -ENODEV;
+	if (IS_ERR(bq->regmap))
+		return PTR_ERR(bq->regmap);
 
 	ret = bq27z561_init_iio_psy(bq);
 	if (ret < 0) {
@@ -2952,7 +2954,7 @@ static int bq_fg_suspend(struct device *dev)
 	struct bq_fg_chip *bq = i2c_get_clientdata(client);
 
 	cancel_delayed_work_sync(&bq->monitor_work);
-	//do_gettimeofday(&bq->suspend_time);
+	bq->suspend_time = ktime_get_boottime();
 
 	return 0;
 }
@@ -2964,7 +2966,7 @@ static int bq_fg_resume(struct device *dev)
 	struct bq_fg_chip *bq = i2c_get_clientdata(client);
 	int delta_time;
 
-	calc_suspend_time(&bq->suspend_time, &delta_time);
+	calc_suspend_time(bq->suspend_time, &delta_time);
 
 	if (delta_time > BQ_RESUME_UPDATE_TIME) {
 		bq_dbg(PR_OEM, "suspend more than %d, update soc now\n",

@@ -84,19 +84,24 @@ bool zcomp_available_algorithm(const char *comp)
 }
 
 /* show available compressors */
-ssize_t zcomp_available_show(const char *comp, char *buf)
+ssize_t zcomp_available_show(const char *comp, char *buf, size_t buflen)
 {
 	bool known_algorithm = false;
 	ssize_t sz = 0;
 	int i = 0;
 
+	if (!comp || !buflen)
+		return 0;
+
 	for (; backends[i]; i++) {
+		if (sz >= buflen)
+			break;
 		if (!strcmp(comp, backends[i])) {
 			known_algorithm = true;
-			sz += scnprintf(buf + sz, PAGE_SIZE - sz - 2,
+			sz += scnprintf(buf + sz, buflen - sz,
 					"[%s] ", backends[i]);
 		} else {
-			sz += scnprintf(buf + sz, PAGE_SIZE - sz - 2,
+			sz += scnprintf(buf + sz, buflen - sz,
 					"%s ", backends[i]);
 		}
 	}
@@ -105,11 +110,13 @@ ssize_t zcomp_available_show(const char *comp, char *buf)
 	 * Out-of-tree module known to crypto api or a missing
 	 * entry in `backends'.
 	 */
-	if (!known_algorithm && crypto_has_comp(comp, 0, 0) == 1)
-		sz += scnprintf(buf + sz, PAGE_SIZE - sz - 2,
+	if (sz < buflen && !known_algorithm &&
+	    crypto_has_comp(comp, 0, 0) == 1)
+		sz += scnprintf(buf + sz, buflen - sz,
 				"[%s] ", comp);
 
-	sz += scnprintf(buf + sz, PAGE_SIZE - sz, "\n");
+	if (sz < buflen)
+		sz += scnprintf(buf + sz, buflen - sz, "\n");
 	return sz;
 }
 

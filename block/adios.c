@@ -279,6 +279,7 @@ struct adios_data {
 	struct kmem_cache *rq_data_cache;
 	mempool_t *rq_data_pool;
 	struct kmem_cache *dl_group_pool;
+	mempool_t *dl_group_mempool;
 
 	struct request_queue *queue;
 };
@@ -721,7 +722,7 @@ static inline u32 eval_adios_state(struct adios_data *ad, u32 shift)
 { return eval_this_adios_state(get_adios_state(ad), shift); }
 
 // Add a request to the deadline-sorted red-black tree
-static void add_to_dl_tree(
+static bool add_to_dl_tree(
 		struct adios_data *ad, bool dl_idx, struct request *rq) {
 	struct rb_root_cached *root = &ad->dl_tree[dl_idx];
 	struct rb_node **link = &(root->rb_root.rb_node), *parent = NULL;
@@ -765,9 +766,10 @@ static void add_to_dl_tree(
 
 	dlg = rb_entry_safe(parent, struct dl_group, node);
 	if (!dlg || dlg->deadline != deadline) {
-		dlg = kmem_cache_zalloc(ad->dl_group_pool, GFP_ATOMIC);
+		dlg = mempool_alloc(ad->dl_group_mempool, GFP_ATOMIC);
 		if (!dlg)
-			return;
+			return false;
+		memset(dlg, 0, sizeof(*dlg));
 		dlg->deadline = deadline;
 		INIT_LIST_HEAD(&dlg->rqs);
 		rb_link_node(&dlg->node, parent, link);
@@ -779,6 +781,8 @@ found:
 
 	if (was_empty)
 		set_adios_state(ad, ADIOS_STATE_DL, dl_idx, true);
+
+	return true;
 }
 
 // Remove a request from the deadline-sorted red-black tree
@@ -786,12 +790,16 @@ static void del_from_dl_tree(
 		struct adios_data *ad, bool dl_idx, struct request *rq) {
 	struct rb_root_cached *root = &ad->dl_tree[dl_idx];
 	struct adios_rq_data *rd = get_rq_data(rq);
-	struct dl_group *dlg = container_of(rd->dl_group, struct dl_group, rqs);
+	struct dl_group *dlg;
+
+	if (!rd->dl_group)
+		return;
+	dlg = container_of(rd->dl_group, struct dl_group, rqs);
 
 	list_del_init(&rd->dl_node);
 	if (list_empty(&dlg->rqs)) {
 		rb_erase_cached(&dlg->node, root);
-		kmem_cache_free(ad->dl_group_pool, dlg);
+		mempool_free(dlg, ad->dl_group_mempool);
 	}
 	rd->dl_group = NULL;
 
@@ -841,6 +849,9 @@ static void adios_depth_updated(struct blk_mq_hw_ctx *hctx) {
 	sbitmap_queue_min_shallow_depth(&tags->bitmap_tags, ad->async_depth);
 }
 
+static void insert_to_prio_queue(struct adios_data *ad,
+		struct request *rq, bool pq_idx);
+
 // Handle request merging after a merge operation
 static void adios_request_merged(struct request_queue *q, struct request *req,
 				  enum elv_merge type) {
@@ -849,7 +860,12 @@ static void adios_request_merged(struct request_queue *q, struct request *req,
 
 	// Reposition request in the deadline-sorted tree
 	del_from_dl_tree(ad, dl_idx, req);
-	add_to_dl_tree(ad, dl_idx, req);
+	if (unlikely(!add_to_dl_tree(ad, dl_idx, req))) {
+		elv_rqhash_del(q, req);
+		if (q->last_merge == req)
+			q->last_merge = NULL;
+		insert_to_prio_queue(ad, req, 0);
+	}
 }
 
 // Handle merging of requests after one has been merged into another
@@ -891,7 +907,10 @@ static bool merge_or_insert_to_dl_tree(struct adios_data *ad,
 		return true;
 
 	bool dl_idx = adios_optype_not_read(rq);
-	add_to_dl_tree(ad, dl_idx, rq);
+	if (unlikely(!add_to_dl_tree(ad, dl_idx, rq))) {
+		insert_to_prio_queue(ad, rq, 0);
+		return false;
+	}
 
 	if (rq_mergeable(rq)) {
 		elv_rqhash_add(q, rq);
@@ -1029,6 +1048,13 @@ static void adios_prepare_request(struct request *rq, struct bio *bio) {
 	struct adios_rq_data *rd;
 
 	rd = mempool_alloc(ad->rq_data_pool, GFP_ATOMIC);
+	if (unlikely(!rd)) {
+		/* Pool sizing guarantees this cannot happen for a legitimate
+		 * tag; keep a hard diagnostic rather than a NULL deref. */
+		WARN_ON_ONCE(1);
+		rq->elv.priv[0] = NULL;
+		return;
+	}
 	memset(rd, 0, sizeof(*rd));
 	rd->rq = rq;
 	rq->elv.priv[0] = rd;
@@ -1471,6 +1497,7 @@ static int adios_init_sched(struct request_queue *q, struct elevator_type *e) {
 	int i;
 	u8 optype = 0;
 	u8 page;
+	unsigned int nr_rqs;
 
 	eq = elevator_alloc(q, e);
 	if (!eq) {
@@ -1493,8 +1520,10 @@ static int adios_init_sched(struct request_queue *q, struct elevator_type *e) {
 		goto free_ad;
 	}
 
+	nr_rqs = (unsigned int)q->nr_requests *
+		 max_t(unsigned int, q->nr_hw_queues, 1);
 	ad->rq_data_pool = mempool_create_slab_pool(
-						q->nr_requests, ad->rq_data_cache);
+						nr_rqs, ad->rq_data_cache);
 	if (!ad->rq_data_pool) {
 		pr_err("adios: Failed to create rq_data_pool\n");
 		goto destroy_rq_data_cache;
@@ -1507,6 +1536,13 @@ static int adios_init_sched(struct request_queue *q, struct elevator_type *e) {
 	if (!ad->dl_group_pool) {
 		pr_err("adios: Failed to create dl_group_pool\n");
 		goto destroy_rq_data_pool;
+	}
+
+	ad->dl_group_mempool = mempool_create_slab_pool(nr_rqs + 1,
+							ad->dl_group_pool);
+	if (!ad->dl_group_mempool) {
+		pr_err("adios: Failed to create dl_group_mempool\n");
+		goto destroy_dl_group_pool;
 	}
 
 	for (i = 0; i < ADIOS_PQ_LEVELS; i++)
@@ -1618,6 +1654,8 @@ free_buckets:
 free_aggr_buckets:
 	kfree(ad->aggr_buckets);
 destroy_dl_group_pool:
+	if (ad->dl_group_mempool)
+		mempool_destroy(ad->dl_group_mempool);
 	kmem_cache_destroy(ad->dl_group_pool);
 destroy_rq_data_pool:
 	mempool_destroy(ad->rq_data_pool);
@@ -1661,6 +1699,8 @@ static void adios_exit_sched(struct elevator_queue *e) {
 	mempool_destroy(ad->rq_data_pool);
 	kmem_cache_destroy(ad->rq_data_cache);
 
+	if (ad->dl_group_mempool)
+		mempool_destroy(ad->dl_group_mempool);
 	if (ad->dl_group_pool)
 		kmem_cache_destroy(ad->dl_group_pool);
 

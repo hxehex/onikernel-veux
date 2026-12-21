@@ -329,6 +329,10 @@ void susfs_add_sus_path(void __user **user_info) {
 		info.err = -EFAULT;
 		goto out_copy_to_user;
 	}
+	if (!memchr(info.target_pathname, '\0', sizeof(info.target_pathname))) {
+		info.err = -EINVAL;
+		goto out_copy_to_user;
+	}
 
 	info.err = kern_path(info.target_pathname, LOOKUP_FOLLOW, &path);
 	if (info.err) {
@@ -837,7 +841,7 @@ static int susfs_sus_path_app_strings_worker(void *data) {
 	if (!orig_cred)
 		goto out;
 
-	/* take a snapshot of the stored app package names */
+	/* hold writer mutex through snapshot, resolve and publish */
 	mutex_lock(&susfs_mutex_lock_sus_path_uid_filter);
 	if (susfs_sus_path_app_strings) {
 		app_str_len = strlen(susfs_sus_path_app_strings);
@@ -849,25 +853,28 @@ static int susfs_sus_path_app_strings_worker(void *data) {
 		if (app_strings)
 			memcpy(app_strings, susfs_sus_path_app_strings, app_str_len + 1);
 	}
-	mutex_unlock(&susfs_mutex_lock_sus_path_uid_filter);
-
-	if (!app_strings)
+	if (!app_strings) {
+		mutex_unlock(&susfs_mutex_lock_sus_path_uid_filter);
 		goto out_restore_creds;
+	}
 
 	new_bitmap = (struct susfs_sus_path_uid_filter_bitmap *)kzalloc(sizeof(*new_bitmap), GFP_KERNEL);
-	if (!new_bitmap)
+	if (!new_bitmap) {
+		mutex_unlock(&susfs_mutex_lock_sus_path_uid_filter);
 		goto out_restore_creds;
+	}
 
 	/* the apps that are uninstalled already are skipped */
 	ret = susfs_parse_sus_path_app_names(app_strings, new_bitmap->bits, true);
-	if (ret)
+	if (ret) {
+		mutex_unlock(&susfs_mutex_lock_sus_path_uid_filter);
 		goto out_restore_creds;
+	}
 
 	/*
 	* The old bitmap is zeroed and the newly resolved uids are mapped into
 	* the new one, which is then published to the readers.
 	*/
-	mutex_lock(&susfs_mutex_lock_sus_path_uid_filter);
 	old_bitmap = rcu_dereference_protected(sus_path_uid_filter_bitmap, lockdep_is_held(&susfs_mutex_lock_sus_path_uid_filter));
 	rcu_assign_pointer(sus_path_uid_filter_bitmap, new_bitmap);
 	new_bitmap = NULL;
@@ -1054,6 +1061,10 @@ void susfs_add_sus_kstat(void __user **user_info) {
 		info.err = -EFAULT;
 		goto out_copy_to_user;
 	}
+	if (!memchr(info.target_pathname, '\0', sizeof(info.target_pathname))) {
+		info.err = -EINVAL;
+		goto out_copy_to_user;
+	}
 
 	if (*info.target_pathname == '\0') {
 		info.err = -EINVAL;
@@ -1167,6 +1178,10 @@ void susfs_update_sus_kstat(void __user **user_info) {
 
 	if (copy_from_user(&info, (struct st_susfs_sus_kstat __user*)*user_info, sizeof(info))) {
 		info.err = -EFAULT;
+		goto out_copy_to_user;
+	}
+	if (!memchr(info.target_pathname, '\0', sizeof(info.target_pathname))) {
+		info.err = -EINVAL;
 		goto out_copy_to_user;
 	}
 
@@ -1568,17 +1583,37 @@ static DEFINE_MUTEX(susfs_mutex_lock_open_redirect);
 static DEFINE_HASHTABLE(OPEN_REDIRECT_HLIST, 14);
 DEFINE_SRCU(susfs_srcu_open_redirect);
 
+static bool susfs_open_redirect_inode_in_use(unsigned long ino, unsigned long dev)
+{
+	struct st_susfs_open_redirect_hlist *entry;
+	int bkt;
+
+	hash_for_each(OPEN_REDIRECT_HLIST, bkt, entry, node) {
+		if ((entry->target_ino == ino && entry->target_dev == dev) ||
+		    (entry->redirected_ino == ino && entry->redirected_dev == dev))
+			return true;
+	}
+	return false;
+}
+
 void susfs_add_open_redirect(void __user **user_info) {
 	struct st_susfs_open_redirect info = {0};
 	struct st_susfs_open_redirect_hlist *new_entry_target, *new_entry_redirected, *tmp_entry_target, *tmp_entry_redirected;
 	struct hlist_node *tmp_hlist_node;
-	struct path target_path, redirected_path;
+	struct path target_path, redirected_path, old_redirected_path;
 	struct inode *target_inode, *redirected_inode;
+	unsigned long old_redir_ino = 0, old_redir_dev = 0;
+	char old_redir_path[SUSFS_MAX_LEN_PATHNAME] = {0};
 	bool is_first_dup_found = false;
 	bool is_second_dup_found = false;
 
 	if (copy_from_user(&info, (struct st_susfs_open_redirect __user*)*user_info, sizeof(info))) {
 		info.err = -EFAULT;
+		goto out_copy_to_user;
+	}
+	if (!memchr(info.target_pathname, '\0', sizeof(info.target_pathname)) ||
+	    !memchr(info.redirected_pathname, '\0', sizeof(info.redirected_pathname))) {
+		info.err = -EINVAL;
 		goto out_copy_to_user;
 	}
 
@@ -1674,14 +1709,21 @@ void susfs_add_open_redirect(void __user **user_info) {
 				goto out_path_put_target_path;
 			}
 			is_first_dup_found = true;
+			old_redir_ino = tmp_entry_target->redirected_ino;
+			old_redir_dev = tmp_entry_target->redirected_dev;
+			strscpy(old_redir_path, tmp_entry_target->info.redirected_pathname,
+				sizeof(old_redir_path));
 			hash_del_rcu(&tmp_entry_target->node);
 			break;
 		}
 	}
 
 	if (is_first_dup_found) {
-		hash_for_each_possible_safe(OPEN_REDIRECT_HLIST, tmp_entry_redirected, tmp_hlist_node, node, redirected_inode->i_ino) {
-			if (!strcmp(tmp_entry_redirected->info.target_pathname, info.redirected_pathname)) {
+		hash_for_each_possible_safe(OPEN_REDIRECT_HLIST, tmp_entry_redirected, tmp_hlist_node, node, old_redir_ino) {
+			if (tmp_entry_redirected->reversed_lookup_only &&
+			    tmp_entry_redirected->target_dev == old_redir_dev &&
+			    !strcmp(tmp_entry_redirected->info.target_pathname, old_redir_path) &&
+			    !strcmp(tmp_entry_redirected->info.redirected_pathname, info.target_pathname)) {
 				is_second_dup_found = true;
 				hash_del_rcu(&tmp_entry_redirected->node);
 				break;
@@ -1696,6 +1738,17 @@ void susfs_add_open_redirect(void __user **user_info) {
 		// we need to mark both target and redirected path inode just for spoofing readlink as well
 		set_bit(AS_FLAGS_OPEN_REDIRECT, &redirected_inode->i_mapping->flags);
 		set_bit(AS_FLAGS_OPEN_REDIRECT, &target_inode->i_mapping->flags);
+		if (old_redir_path[0] &&
+		    !susfs_open_redirect_inode_in_use(old_redir_ino, old_redir_dev)) {
+			if (!kern_path(old_redir_path, 0, &old_redirected_path)) {
+				struct inode *old_inode = d_backing_inode(old_redirected_path.dentry);
+				if (old_inode && old_inode->i_mapping &&
+				    old_inode->i_ino == old_redir_ino &&
+				    old_inode->i_sb->s_dev == old_redir_dev)
+					clear_bit(AS_FLAGS_OPEN_REDIRECT, &old_inode->i_mapping->flags);
+				path_put(&old_redirected_path);
+			}
+		}
 		mutex_unlock(&susfs_mutex_lock_open_redirect);
 		synchronize_srcu(&susfs_srcu_open_redirect);
 		if (is_second_dup_found)
@@ -1852,6 +1905,10 @@ void susfs_add_sus_map(void __user **user_info) {
 
 	if (copy_from_user(&info, (struct st_susfs_sus_map __user*)*user_info, sizeof(info))) {
 		info.err = -EFAULT;
+		goto out_copy_to_user;
+	}
+	if (!memchr(info.target_pathname, '\0', sizeof(info.target_pathname))) {
+		info.err = -EINVAL;
 		goto out_copy_to_user;
 	}
 
@@ -2225,7 +2282,7 @@ static int susfs_priority_app_strings_worker(void *data) {
 	if (!orig_cred)
 		goto out;
 
-	/* take a snapshot of the stored app package names */
+	/* hold writer mutex through snapshot, resolve and publish */
 	mutex_lock(&susfs_mutex_lock_priority_uid_filter);
 	if (susfs_priority_app_strings) {
 		app_str_len = strlen(susfs_priority_app_strings);
@@ -2237,25 +2294,28 @@ static int susfs_priority_app_strings_worker(void *data) {
 		if (app_strings)
 			memcpy(app_strings, susfs_priority_app_strings, app_str_len + 1);
 	}
-	mutex_unlock(&susfs_mutex_lock_priority_uid_filter);
-
-	if (!app_strings)
+	if (!app_strings) {
+		mutex_unlock(&susfs_mutex_lock_priority_uid_filter);
 		goto out_restore_creds;
+	}
 
 	new_bitmap = (struct susfs_priority_uid_filter_bitmap *)kzalloc(sizeof(*new_bitmap), GFP_KERNEL);
-	if (!new_bitmap)
+	if (!new_bitmap) {
+		mutex_unlock(&susfs_mutex_lock_priority_uid_filter);
 		goto out_restore_creds;
+	}
 
 	/* the apps that are uninstalled already are skipped */
 	ret = susfs_parse_priority_app_names(app_strings, new_bitmap->bits, true);
-	if (ret)
+	if (ret) {
+		mutex_unlock(&susfs_mutex_lock_priority_uid_filter);
 		goto out_restore_creds;
+	}
 
 	/*
 	 * The old bitmap is zeroed and the newly resolved uids are mapped into
 	 * the new one, which is then published to the readers.
 	 */
-	mutex_lock(&susfs_mutex_lock_priority_uid_filter);
 	old_bitmap = rcu_dereference_protected(priority_uid_filter_bitmap, lockdep_is_held(&susfs_mutex_lock_priority_uid_filter));
 	rcu_assign_pointer(priority_uid_filter_bitmap, new_bitmap);
 	new_bitmap = NULL;

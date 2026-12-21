@@ -3451,6 +3451,9 @@ struct vm_area_struct *copy_vma(struct vm_area_struct **vmap,
 			VM_BUG_ON_VMA(faulted_in_anon_vma, new_vma);
 			*vmap = vma = new_vma;
 		}
+		/* Block speculative faults on the merged destination until
+		 * move_vma() finishes moving the page tables. */
+		vm_raw_write_begin(new_vma);
 		*need_rmap_locks = (new_vma->vm_pgoff <= vma->vm_pgoff);
 	} else {
 		new_vma = vm_area_dup(vma);

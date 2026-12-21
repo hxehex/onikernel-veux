@@ -524,12 +524,14 @@ static struct task_struct *oom_reaper_th;
 static DECLARE_WAIT_QUEUE_HEAD(oom_reaper_wait);
 static struct task_struct *oom_reaper_list;
 static DEFINE_SPINLOCK(oom_reaper_lock);
+static DEFINE_MUTEX(oom_reap_mutex);
 
 bool __oom_reap_task_mm(struct mm_struct *mm)
 {
 	struct vm_area_struct *vma;
 	bool ret = true;
 
+	mutex_lock(&oom_reap_mutex);
 	/*
 	 * Tell all users of get_user/copy_from_user etc... that the content
 	 * is no longer stable. No barriers really needed because unmapping
@@ -571,6 +573,7 @@ bool __oom_reap_task_mm(struct mm_struct *mm)
 		}
 	}
 
+	mutex_unlock(&oom_reap_mutex);
 	return ret;
 }
 

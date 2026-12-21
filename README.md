@@ -28,12 +28,33 @@ the kernel release string also carries the short git commit of the built tree.
 
 ## Architecture & build pipeline
 
-- **Toolchain**: AOSP clang 19.0.1 (r536225), LLVM binutils, `LLVM=1 LLVM_IAS=1`,
+- **Toolchain**: Clang 23.1.3 with LLD 23.1.3 and LLVM binutils, `LLVM=1 LLVM_IAS=1`,
   `aarch64-linux-gnu-` / `arm-linux-gnueabi-` cross prefixes, full LTO.
-- **Compiler flags**: `-O2 -march=armv8.2-a+dotprod` with **PGO** from a widened,
-  device-collected profile covering 11,797 functions across mm, VFS/fs, block/sched/locking,
-  f2fs/ext4, kernel core/RCU/IRQ, and crypto/lib/arm64 (refreshed with additional `mm`-chunk
-  collection). PGO is used at `-O2`, the optimization level it was designed around.
+- **Compiler flags**: `-O2 -march=armv8.2-a+dotprod` with **PGO** from a device-collected
+  profile covering **22,818 functions**: the 12 base chunks (mm, block/sched/locking,
+  VFS/fs, f2fs/ext4, kernel core/RCU/IRQ, crypto/lib/arm64, net, TCP, kgsl, drivers) plus
+  filtered input/touch/sensors and display (SDE/DSI) data. Camera functions are
+  explicitly excluded from the display/input profiles. PGO is used at `-O2`.
+- **Loadable module support**: `CONFIG_MODULES=y` and `CONFIG_MODULE_UNLOAD=y`.
+  No modules are bundled; the goal is a real `/proc/modules` so VFS providers such as
+  HybridMount can classify the built-in NoMount provider correctly. The extra kernel
+  code costs roughly 1.9 MiB of arm64 `image_size`, which is why the release boot image
+  sits close to the veux bootloader ceiling.
+- **Bootloader size ceiling**: the arm64 `image_size` header field must stay below the
+  veux bootloader limit. A working v2.0 image was 46,972,928 B; the audited v2.1 build
+  is **47,415,296 B** (`Image` 36,061,192 B), about 184 KB below the 47.6 MB ceiling,
+  and boots on this unit. Anything above ~48 MiB falls back to fastboot.
+- **Source audit (v2.1)**: a full read-only audit of the kernel tree found 14 CRITICAL
+  and 32 MEDIUM defects; **44 fixes** are included in the audited v2.1 build (the two
+  intentional scheduler behaviours `sched_child_runs_first=1` and the CASS-preserving
+  `sched_setaffinity` stub are kept). The fixes cover SPF VMA permission serialization
+  and `mremap` races, zram lifetime/sysfs races, ADIOS/SSG block scheduler error paths,
+  SUSFS path/open-redirect/UID-filter and KernelSU sucompat post-exec hooks, PGO
+  profiling locks, CASS/SPRD scheduler races, and the 67 W PPS charging and DSI/ESD
+  driver paths. Additional driver, audio, network and arm64 improvements include
+  WT_CHG/SC8551/BQ2589X/BQ27Z561 suspend/ADC/VINDPM/probe fixes, aw882xx topology
+  guard, DSI reset/power timing, RPM sleep handling, optimized arm64 checksums, and
+  IPA3/NAPI/data-path fixes.
 - **Config hygiene**: release builds always start from a fresh `veux_defconfig`, apply
   explicit `scripts/config` toggles (`RCU_LAZY`, `LRU_GEN`, `LRU_GEN_ENABLED`,
   `ZRAM_MULTI_COMP`, KernelSU hook method, `LOCALVERSION`) through `olddefconfig`, and
@@ -51,7 +72,7 @@ git clone --recursive https://github.com/hxehex/onikernel-veux.git
 cd onikernel-veux
 git submodule update --init --recursive
 
-export PATH=/path/to/clang-r536225/bin:$PATH
+export PATH=/path/to/clang-23.1.3/bin:$PATH
 
 MAKE_ARGS="O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld AR=llvm-ar \
 NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip \
@@ -75,7 +96,7 @@ scripts/config --file out/.config -e KSU_SUSFS -d KSU_MANUAL_HOOK \
 # 3) Resolve, verify, build
 make $MAKE_ARGS olddefconfig
 KCFLAGS="-O2 -march=armv8.2-a+dotprod \
-  -fprofile-use=/path/to/vmlinux-widened.profdata \
+  -fprofile-use=/path/to/combined-b23-input-display.profdata \
   -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date" \
   make $MAKE_ARGS -j"$(nproc)" Image
 ```
@@ -91,7 +112,10 @@ the profile is only an optimization input and does not change feature behavior.
   vendor port required resolving a `FAULT_FLAG_SPECULATIVE` bit collision with vendor
   `FAULT_FLAG_INTERRUPTIBLE` (`0x200` -> `0x800`), initializing `vm_sequence` in
   `vma_init()` for every VMA allocation path, and re-enabling the sysctl. Soaked with tens
-  of millions of speculative faults under `vma_hammer` and swap pressure.
+  of millions of speculative faults under `vma_hammer` and swap pressure. VMA
+  `vm_flags`/`vm_page_prot` updates in `mprotect`/`madvise`/`mlock`/`mremap` are now
+  serialized by the per-VMA sequence counter, the `copy_vma()` merge path is protected,
+  and OOM-reap/pagewalk locking is completed.
 - **Multi-Gen LRU (MGLRU)** — ported from the working 5.4 QCOM backport, with three
   integration defects fixed: missing mm registration hooks (fork/exec/exit/sched/rmap),
   SPF's speculative fast path bypassing `lru_gen_enter_fault`/`exit_fault`, and
@@ -100,8 +124,12 @@ the profile is only an optimization input and does not change feature behavior.
 - **ZRAM multi-compression** — fast `lzo-rle` primary stream with background `zstd`
   recompression of idle pages; `zstd` remains selectable as a secondary stream for ratio.
   Streaming recompress frees the old slot correctly and keeps every `zcomp_stream_get()`
-  paired. Measured `-11.2%` compressed footprint after recompress at negligible swap-out
-  cost.
+  paired. Static compressor name strings (`default_compressor`, `recomp_compressor`) are
+  never freed, fixing a kernel panic when changing the algorithm from a manager such as
+  FKM. Measured `-11.2%` compressed footprint after recompress at negligible swap-out
+  cost; audit fixes also close the `reset_store()` bdev lifetime race, the `nr_pages`
+  TOCTOU in `idle`/`recompress` sysfs paths, `comp_algorithm` publication ordering and
+  the `recomp_algorithm` show race.
 - **Swap/memory policy** — `vm.swappiness=130`, F2FS and ext4 support, MGLRU-compatible
   memcg accounting, `process_mrelease`-aware `exit_mmap`.
 
@@ -117,6 +145,26 @@ the profile is only an optimization input and does not change feature behavior.
 - **Timers & idle** — `HZ=300` with the `TEO` cpuidle governor (was `HZ=250` + menu),
   deep suspend by default (`mem_sleep_default = PM_SUSPEND_MEM`), 300 MHz minimum idle
   frequency on the little cluster.
+- **Scheduler** — `sched_child_runs_first=1` in the kernel default (deliberately kept).
+  Some ROMs (PixelOS) overwrite it from `init.rc`; an optional `service.d` script can
+  restore it at boot. CASS now falls back to a valid allowed CPU when its only CPU is
+  temporarily reserved by SPRD rotation, and the rotation worker lost-wakeup race is
+  fixed.
+- **Charging / 67 W PPS charge pump** — audited the SC8551/LN8000/BQ2589X/BQ27Z561/WT_CHG
+  and PD policy-manager path. Fixes include re-enabling the SC8551 ADC after deep
+  suspend, initializing battery temperature before PPS gating, guarding `vbat_volt`
+  division by zero, correcting PPS/IIO error handling, removing devm/IRQ double frees
+  and uninitialized USB-PD/UVDM state, moving WT_CHG suspend/voltage/`USB_TYPE`/
+  CP-temperature handling to a freezable workqueue, probe/work cleanup and IIO
+  NULL/shutdown guards, BQ2589X lifecycle/error propagation, VINDPM/IINLIM clamping
+  and stop-monitoring-when-unplugged, BQ27Z561 redundant register-dump gating and
+  SC8551 ADC error/bounds checks. The 67 W dual-charge-pump path requires the Xiaomi
+  6 A cable and works normally with it.
+- **Display** — guarded SDE encoder kickoff dereferences, fixed DSI panel doze/backlight
+  error propagation and `cur_mode` lifetime, made ESD IRQ setup fall back to polling
+  when IRQ setup fails, and adopted panel reset/power-off timing fixes.
+- **Audio & RPM** — aw882xx checks the active AFE topology before sending Awinic APR
+  packets; RPM preserves unsent sleep requests instead of dropping them.
 - **Stock-vendor_boot CPU parity** — `qcom-cpufreq-hw` ignores blair's DT
   `qcom,cpufreq-table-*` whitelists so the full EPSS LUT (including the 300 MHz silver
   OPP) is exposed from `boot.img` alone; `arch_topology` normalizes blair to its single
@@ -125,7 +173,9 @@ the profile is only an optimization input and does not change feature behavior.
   `mem-offline`/PASR node inert.
 - **Networking** — BBR default TCP congestion control (BBRv3 also available), `fq_codel`
   default qdisc with CAKE available, `tcp_fastopen=3`, `tcp_slow_start_after_idle=0`,
-  `AF_ALG` enabled.
+  `AF_ALG` enabled. Data-path hardening includes the IPA3 TX accounting leak fix, IPA3
+  TX NAPI barriers, threaded-NAPI wakeup race fix, xt_quota2 timestamp fix, IPv4
+  devinet refcount fix and GSI event chid bounds check.
 - **GPU** — KGSL I/O coherency on by default (`CONFIG_QCOM_KGSL_IOCOHERENCY_DEFAULT`).
 - **UFS** — 20 ms auto-hibern8 window (was 5 ms) and the UFS IRQ pinned to a Gold core
   with `IRQ_NO_BALANCING`, so userspace IRQ balancing cannot rewrite the mask.
@@ -142,7 +192,8 @@ the profile is only an optimization input and does not change feature behavior.
 - **Block layer** — `mq-deadline` default; Kyber is available, and ADIOS 3.3.0 / SSG are
   built as optional schedulers (tested, stable, no default win).
 - **Arm64 routines** — `memcpy`/`memmove` backported from upstream v6.6 Arm
-  optimized-routines; `memset`, `clear_page`, `copy_page` were already modern.
+  optimized-routines; optimized `do_csum`/`csum_ipv6_magic` checksum routines added;
+  `memset`, `clear_page`, `copy_page` were already modern.
 
 ### Modern syscall backports
 
@@ -157,6 +208,17 @@ the profile is only an optimization input and does not change feature behavior.
   `AT_SYMLINK_NOFOLLOW`, `AT_EMPTY_PATH`); legacy `faccessat`/`access` pass 0 and are
   unchanged. Verified dangling-symlink follow/nofollow, empty-path fd, and bad-flags
   `EINVAL`.
+
+### Filesystems, SUSFS & KernelSU
+
+- **SUSFS 2.4.0**: BakaSU main (UAPI 6, version code 35300) + SUSFS 2.4.0 inline hooks.
+  Runtime-verified on v2.1: `SUS_PATH` (including uncached `lookup_open()` lookup after
+  dentry-cache drop), `SUS_MOUNT` `/proc/mounts`/`mountinfo` hiding for non-KSU
+  processes, `SUS_KSTAT`, `SUS_MAP` (`maps`/`smaps`) and real empty `/proc/modules`.
+- **KernelSU/SUSFS audit fixes**: SUS_PATH RCU validation and uncached lookup/open
+  hiding, path-name NUL validation, readdir error handling, namespace refcount and
+  mount-ID cleanup, stale open-redirect/UID-filter fixes, and sucompat post-exec hook
+  running on the successful `exec_binprm()` path with `TIF_PROC_IN_KSU_EXECVE` cleared.
 
 ### Containers, root & compatibility
 
@@ -180,6 +242,13 @@ mitigations, not dead code. The combined measured gain included memcpy/memory ba
 AES-CBC +6.2%, SHA-256 +4.2%, and idle fault cost -29%. That speed is real, and so is the
 more permissive security posture — it is a deliberate choice for this device, not an
 accident of the build.
+
+## Verification
+
+- Final v2.1 live smoke tests: `boot_completed=1`, working `su`, `memcpy` 10,778.64 MiB/s,
+  `int` 1,837.48 Mops/s, pointer chase 9.05 ns, SystemUI `gfxinfo` 36 frames / 0 janky
+  (0.00%) / p50 6 ms / p90 10 ms / p99 10 ms / **missed vsync 0**, dmesg 0
+  BUG/Oops/panic/AVC-denied.
 
 ## Benchmarks
 
@@ -277,7 +346,7 @@ default path.
 
 | experiment | result | verdict |
 |---|---|---|
-| Maple Tree VMA replacement (wholesale 6.1/VectorKernel port) | Booted with SPF re-integrated and 0 mirror mismatches across ~100M VMA mutations, but lost the `n=5` A/B: string -17.6%, open /dev/null +14.5% slower, 4k random read -7.2%, vma ops -8%, memstress touch -34%, press max jitter +30% | Rejected; vendor rbtree + cached gap pointers kept |
+| Maple Tree VMA replacement (wholesale 6.1 port) | Booted with SPF re-integrated and 0 mirror mismatches across ~100M VMA mutations, but lost the `n=5` A/B: string -17.6%, open /dev/null +14.5% slower, 4k random read -7.2%, vma ops -8%, memstress touch -34%, press max jitter +30% | Rejected; vendor rbtree + cached gap pointers kept |
 | THP `madvise` | Stable over 2x2000 `MADV_PAGEOUT` rounds; 512 MiB probe 2x faster fault-in, 170x fewer faults, but general bench within noise and the historical `isolate_lru_page` crash under THP was never root-caused | Not merged; THP stays off |
 | schedutil rate-limit sweep (Gold) | rate 0/500/2000 µs and iowait-boost off: launches 305 / 301 / 309 / 292 ms, jitter cost 1.37 / 1.87 / 1.78 / 1.96 µs | All within noise; stock kept |
 | F2FS `lookup_mode=linear` | Alternative to hash default; no measurable difference with process-level timing tools | Hash default kept; linear remains a mount option |
@@ -286,7 +355,7 @@ default path.
 | BORE scheduler | Boots; `sched_bore` A/B under 8 CPU hogs: 325 ms vs 318 ms launch median | No gain; reverted |
 | `sched_energy_aware` on/off | 335 ms vs 341 ms median launch | No difference |
 | ADIOS 3.3.0 (ported 6.12 -> 5.4) | First runtime switch panicked (NULL deref on flush completion); fixed with an `RQF_ELVPRIV` guard; stable, no measurable gain | Option only; not default |
-| SSG (Samsung, via OnePlus sm8650 tree) | Builds and runs clean; fixed a port defect that made it the silent default; no measurable gain | Option only; not default |
+| SSG scheduler | Builds and runs clean; fixed a port defect that made it the silent default; no measurable gain | Option only; not default |
 | mq-deadline tunables + read-ahead/depth sweep | Every deviation neutral-to-worse | Defaults kept |
 | BOLT | No device `perf`; cross-built perf fails against available sysroots; LTO + BOLT is also a poor fit | Blocked; not attempted in-tree |
 | FUSE passthrough | Already built into this tree (`passthrough.c` is unconditional in `fuse-y`) | Nothing to port |

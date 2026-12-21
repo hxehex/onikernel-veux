@@ -1781,6 +1781,8 @@ static int __do_execve_file(int fd, struct filename *filename,
 	if (IS_ERR(filename))
 		return PTR_ERR(filename);
 #ifdef CONFIG_KSU_SUSFS
+	if (!filename)
+		goto orig_flow;
 	if (likely(susfs_is_current_proc_no_su()))
 		goto orig_flow;
 	if (static_branch_likely(&ksu_su_compat_enabled)) {
@@ -1897,6 +1899,11 @@ orig_flow:
 	retval = exec_binprm(&bprm);
 	if (retval < 0)
 		goto out;
+#ifdef CONFIG_KSU_SUSFS
+	/* exec completed; install the su session fd now (no further CLOEXEC flush) */
+	if (unlikely(is_su_session))
+		(void)ksu_handle_post_execveat_sucompat(&fd, &filename, &argv, &envp, &flags, &retval);
+#endif
 
 	/* execve succeeded */
 	current->fs->in_exec = 0;
@@ -1921,11 +1928,6 @@ out:
 out_unmark:
 	current->fs->in_exec = 0;
 	current->in_execve = 0;
-
-#ifdef CONFIG_KSU_SUSFS
-	if (unlikely(is_su_session))
-		(void)ksu_handle_post_execveat_sucompat(&fd, &filename, &argv, &envp, &flags, &retval);
-#endif // #ifdef CONFIG_KSU_SUSFS
 
 out_free:
 	free_bprm(&bprm);

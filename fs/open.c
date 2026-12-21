@@ -420,10 +420,11 @@ long do_faccessat(int dfd, const char __user *filename, int mode, int flags)
 
 	{
 		static const char addon_path[] = "/system/addon.d";
-		char kname[sizeof(addon_path)];
+		char kname[sizeof(addon_path)] = {0};
+		long klen = strncpy_from_user(kname, filename, sizeof(kname));
 
-		strncpy_from_user(kname, filename, sizeof(addon_path));
-		if (unlikely(!strncmp(kname, addon_path, strlen(addon_path)))) {
+		if (unlikely(klen > 0 &&
+			     !strncmp(kname, addon_path, strlen(addon_path)))) {
 			if (uid_gt(current_fsuid(), KUIDT_INIT(2000))) {
 				res = -ENOENT;
 				goto out;

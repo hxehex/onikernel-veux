@@ -132,8 +132,9 @@ static int pd_tcp_notifier_call(struct notifier_block *pnb,
 
 	pinfo = container_of(pnb, struct xm_pd_adapter_info, pd_nb);
 
-	adapter_err("PD charger event:%d %d\n", (int)event,
-		(int)noti->pd_state.connected);
+	if (event == TCP_NOTIFY_PD_STATE)
+		adapter_err("PD charger event:%d %d\n", (int)event,
+			(int)noti->pd_state.connected);
 	switch (event) {
 	case TCP_NOTIFY_PD_STATE:
 		switch (noti->pd_state.connected) {
@@ -155,7 +156,8 @@ static int pd_tcp_notifier_call(struct notifier_block *pnb,
 		break;
 	case TCP_NOTIFY_UVDM:
 		adapter_info("%s: tcpc received uvdm message.\n", __func__);
-		usbpd_mi_vdm_received(pinfo, noti->uvdm_msg);
+		if (noti->uvdm_msg.ack && noti->uvdm_msg.uvdm_data)
+			usbpd_mi_vdm_received(pinfo, noti->uvdm_msg);
 		break;
 	}
 	return NOTIFY_OK;
@@ -301,6 +303,16 @@ static int pd_request_vdm_cmd(struct adapter_device *dev,
 		int_data = kmalloc(40, GFP_KERNEL);
 		vdm_data = kmalloc(sizeof(*vdm_data), GFP_KERNEL);
 		adapter_info("%s: kmalloc kernel ok.\n", __func__);
+	}
+	if (!int_data || !vdm_data) {
+		kfree(int_data);
+		kfree(vdm_data);
+		return -ENOMEM;
+	}
+	if (!data || data_len > 39) {
+		kfree(int_data);
+		kfree(vdm_data);
+		return -EINVAL;
 	}
 	memset(int_data, 0, 40);
 

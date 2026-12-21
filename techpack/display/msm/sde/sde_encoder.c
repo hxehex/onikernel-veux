@@ -4200,7 +4200,7 @@ void sde_encoder_kickoff(struct drm_encoder *drm_enc, bool is_error,
 {
 	static bool has_run;
 	struct dsi_display *display;
-	struct sde_connector *sde_conn;
+	struct sde_connector *sde_conn = NULL;
 	struct sde_encoder_virt *sde_enc;
 	struct sde_encoder_phys *phys;
 	unsigned int i;
@@ -4231,10 +4231,14 @@ void sde_encoder_kickoff(struct drm_encoder *drm_enc, bool is_error,
 		SDE_EVT32(DRMID(drm_enc), i, SDE_EVTLOG_FUNC_CASE1);
 	}
 
-	sde_conn = to_sde_connector(sde_enc->cur_master->connector);
-	display = sde_conn->display;
-	if (likely(display && display->panel))
-		dsi_set_backlight_control(display->panel);
+	if (sde_enc->cur_master && sde_enc->cur_master->connector) {
+		sde_conn = to_sde_connector(sde_enc->cur_master->connector);
+		if (sde_conn->connector_type == DRM_MODE_CONNECTOR_DSI) {
+			display = sde_conn->display;
+			if (display && display->panel)
+				dsi_set_backlight_control(display->panel);
+		}
+	}
 
 	/* All phys encs are ready to go, trigger the kickoff */
 	_sde_encoder_kickoff_phys(sde_enc, config_changed);

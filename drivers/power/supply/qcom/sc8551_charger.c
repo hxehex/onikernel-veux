@@ -955,9 +955,12 @@ static int sc8551_get_adc_data(struct sc8551 *sc, int channel,  int *result)
 	u8 val_l, val_h;
 	u16 val;
 
-	if(channel >= ADC_MAX_NUM) return 0;
+	if (channel < 0 || channel >= ADC_MAX_NUM)
+		return -EINVAL;
 
 	ret = sc8551_read_byte(sc, ADC_REG_BASE + (channel << 1), &val_h);
+	if (ret < 0)
+		return ret;
 	ret = sc8551_read_byte(sc, ADC_REG_BASE + (channel << 1) + 1, &val_l);
 
 	if (ret < 0)
@@ -2454,7 +2457,8 @@ static int sc8551_resume(struct device *dev)
 	power_supply_changed(sc->fc2_psy);
 #endif	
 	sc_dbg("Resume successfully!");
-//	sc8551_enable_adc(sc, true);
+	sc8551_enable_adc(sc, true);
+	sc->adc_status = 1;
 
 	return 0;
 }

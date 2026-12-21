@@ -9,6 +9,7 @@ struct rotation_data {
 	struct task_struct *dst_task;
 	int src_cpu;
 	int dst_cpu;
+	bool pending;
 };
 
 #define ENABLE_DELAY_SEC	60
@@ -115,6 +116,9 @@ void check_for_task_rotation(void)
 	if (dst_cpu == nr_cpu_ids)
 		return;
 
+	if (src_cpu == nr_cpu_ids || src_cpu >= nr_cpu_ids)
+		return;
+
 	src_rq = cpu_rq(src_cpu);
 	dst_rq = cpu_rq(dst_cpu);
 
@@ -139,10 +143,12 @@ void check_for_task_rotation(void)
 
 		rd->src_cpu = src_cpu;
 		rd->dst_cpu = dst_cpu;
+		WRITE_ONCE(rd->pending, true);
 	}
 	double_rq_unlock(src_rq, dst_rq);
 
 	if (rd) {
+		smp_wmb();
 		wake_up_process(rd->rotation_thread);
 		trace_sched_task_rotation(rd->src_cpu, rd->dst_cpu,
 				rd->src_task->pid, rd->dst_task->pid);
@@ -151,24 +157,37 @@ void check_for_task_rotation(void)
 
 static void do_rotation_task(struct rotation_data *rd)
 {
-	migrate_swap(rd->src_task, rd->dst_task, rd->dst_cpu, rd->src_cpu);
+	struct task_struct *src_task = rd->src_task;
+	struct task_struct *dst_task = rd->dst_task;
+	int src_cpu = rd->src_cpu;
+	int dst_cpu = rd->dst_cpu;
 
-	put_task_struct(rd->src_task);
-	put_task_struct(rd->dst_task);
+	migrate_swap(src_task, dst_task, dst_cpu, src_cpu);
 
-	clear_reserved(rd->src_cpu);
-	clear_reserved(rd->dst_cpu);
+	put_task_struct(src_task);
+	put_task_struct(dst_task);
+
+	clear_reserved(src_cpu);
+	clear_reserved(dst_cpu);
 }
 
 static int __ref try_rotation_task(void *data)
 {
 	struct rotation_data *rd = data;
 
-	do {
-		do_rotation_task(rd);
+	while (!kthread_should_stop()) {
 		set_current_state(TASK_INTERRUPTIBLE);
-		schedule();
-	} while (!kthread_should_stop());
+		if (!READ_ONCE(rd->pending)) {
+			if (kthread_should_stop())
+				break;
+			schedule();
+			continue;
+		}
+		__set_current_state(TASK_RUNNING);
+		smp_rmb();
+		WRITE_ONCE(rd->pending, false);
+		do_rotation_task(rd);
+	}
 
 	return 0;
 }
@@ -267,6 +286,7 @@ static int __init rotation_task_init(void)
 		}
 
 		rd->rotation_thread = thread;
+		rd->pending = false;
 	}
 
 	rotation_global_kobject = kobject_create_and_add("sprd_rotation",

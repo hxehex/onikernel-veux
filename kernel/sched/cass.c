@@ -138,8 +138,8 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 	struct cass_cpu_cand cands[2], *best = cands;
 	int this_cpu = raw_smp_processor_id();
 	unsigned long p_util, uc_min;
-	bool has_idle = false;
-	int cidx = 0, cpu;
+	bool has_idle = false, found = false;
+	int cidx = 0, cpu, fallback;
 
 	/*
 	 * Get the utilization and uclamp minimum threshold for this task. Note
@@ -159,6 +159,8 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 	 * otherwise, if only one CPU is allowed and it is skipped before
 	 * @curr->cpu is set, then @best->cpu will be garbage.
 	 */
+	fallback = cpumask_first_and(p->cpus_ptr, cpu_active_mask);
+
 	for_each_cpu_and(cpu, p->cpus_ptr, cpu_active_mask) {
 		/* Use the free candidate slot for @curr */
 		struct cass_cpu_cand *curr = &cands[cidx];
@@ -167,6 +169,8 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 
 		if (is_reserved(cpu))
 			continue;
+
+		found = true;
 
 		/* Get the original, maximum _possible_ capacity of this CPU */
 		curr->cap_max = arch_scale_cpu_capacity(cpu);
@@ -264,7 +268,7 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 		}
 	}
 
-	return best->cpu;
+	return found ? best->cpu : fallback;
 }
 
 static int cass_select_task_rq(struct task_struct *p, int prev_cpu, int sd_flag,

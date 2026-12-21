@@ -1611,8 +1611,6 @@ static struct dentry *lookup_dcache(const struct qstr *name,
 	}
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
 	if (dentry && !IS_ERR(dentry) && dentry->d_inode && susfs_is_inode_sus_path(dentry->d_inode)) {
-		if (d_in_lookup(dentry))
-			d_lookup_done(dentry);
 		dput(dentry);
 		return NULL;
 	}
@@ -1708,13 +1706,15 @@ static int lookup_fast(struct nameidata *nd,
 		bool negative;
 		dentry = __d_lookup_rcu(parent, &nd->last, &seq);
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
-		if (is_nd_state_lookup_last_and_open_last && dentry && !IS_ERR(dentry) && dentry->d_inode &&
-			susfs_is_inode_sus_path(dentry->d_inode))
-		{
-			if (d_in_lookup(dentry))
-				d_lookup_done(dentry);
-			// no dput() here, __d_lookup_rcu() does not take the dentry->d_lockref.count
-			dentry = NULL;
+		if (is_nd_state_lookup_last_and_open_last && dentry &&
+		    !IS_ERR(dentry)) {
+			/* Validate d_seq before touching d_inode (RCU contract) */
+			if (read_seqcount_retry(&dentry->d_seq, seq) ||
+			    __read_seqcount_retry(&parent->d_seq, nd->seq))
+				return -ECHILD;
+			if (dentry->d_inode &&
+			    susfs_is_inode_sus_path(dentry->d_inode))
+				dentry = NULL;
 		}
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_PATH
 		if (unlikely(!dentry)) {
@@ -1767,8 +1767,6 @@ static int lookup_fast(struct nameidata *nd,
 		if (is_nd_state_lookup_last_and_open_last && dentry && !IS_ERR(dentry) && dentry->d_inode &&
 			susfs_is_inode_sus_path(dentry->d_inode))
 		{
-			if (d_in_lookup(dentry))
-				d_lookup_done(dentry);
 			dput(dentry);
 			dentry = NULL;
 		}
@@ -2274,8 +2272,7 @@ static int link_path_walk(const char *name, struct nameidata *nd)
 
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
 		{
-			struct dentry *dentry = nd->path.dentry;
-			if (dentry->d_inode && susfs_is_inode_sus_path(dentry->d_inode)) {
+			if (nd->inode && susfs_is_inode_sus_path(nd->inode)) {
 				// - No need to dput() here
 				// - return -ENOENT here since it is walking the sub path of sus path
 				return -ENOENT;
@@ -3422,8 +3419,6 @@ static int lookup_open(struct nameidata *nd, struct path *path,
 	if (is_nd_state_open_last && dentry && !IS_ERR(dentry) && dentry->d_inode &&
 		susfs_is_inode_sus_path(dentry->d_inode))
 	{
-		if (d_in_lookup(dentry))
-			d_lookup_done(dentry);
 		dput(dentry);
 		dentry = NULL;
 		found_sus_path = true;
@@ -3495,7 +3490,11 @@ skip_orig_flow:
 		goto no_open;
 	}
 
-	if (dir_inode->i_op->atomic_open) {
+	if (dir_inode->i_op->atomic_open
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+	    && !is_nd_state_open_last
+#endif
+	) {
 		error = atomic_open(nd, dentry, path, file, op, open_flag,
 				    mode);
 		if (unlikely(error == -ENOENT) && create_error)
@@ -3517,6 +3516,19 @@ no_open:
 			dentry = res;
 		}
 	}
+
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+	if (is_nd_state_open_last && !found_sus_path && dentry->d_inode &&
+	    susfs_is_inode_sus_path(dentry->d_inode)) {
+		/*
+		 * Newly looked-up dentry was not in dcache: apply the same
+		 * hiding policy as the cached path.  Do not allow O_CREAT or
+		 * open to reach the hidden inode.
+		 */
+		dput(dentry);
+		return -ENOENT;
+	}
+#endif
 
 	/* Negative dentry, just create the file */
 	if (!dentry->d_inode && (open_flag & O_CREAT)) {

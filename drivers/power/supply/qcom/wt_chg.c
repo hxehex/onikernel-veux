@@ -571,7 +571,10 @@ int batt_get_iio_channel(struct batt_chg *chg,
 	int rc;
 	static bool firstflg = true;
 
-	if(firstflg){
+	if (!chg || READ_ONCE(chg->shutdown_flag))
+		return -ENODEV;
+
+	if (firstflg && chg->cp_ext_iio_chans) {
 		if(is_cp_chan_valid(chg, 0)) {
 			chg->isln8000flg = false;
 			firstflg = false;
@@ -583,11 +586,10 @@ int batt_get_iio_channel(struct batt_chg *chg,
 		}
 	}
 
-	if(chg->shutdown_flag)
-		return -ENODEV;
-
 	switch (type) {
 	case CP_MASTER:
+		if (!chg->cp_ext_iio_chans)
+			return -ENODEV;
 		if (!chg->isln8000flg) {
 			if (!is_cp_chan_valid(chg, channel))
 				return -ENODEV;
@@ -599,6 +601,8 @@ int batt_get_iio_channel(struct batt_chg *chg,
 		}
 		break;
 	case CP_SLAVE:
+		if (!chg->cp_psy_ext_iio_chans)
+			return -ENODEV;
 		if (!chg->isln8000flg) {
 			if (!is_cp_psy_chan_valid(chg, channel))
 				return -ENODEV;
@@ -610,11 +614,15 @@ int batt_get_iio_channel(struct batt_chg *chg,
 		}
 		break;
 	case BMS:
+		if (!chg->gq_ext_iio_chans)
+			return -ENODEV;
 		if (!is_bms_chan_valid(chg, channel))
 			return -ENODEV;
 		iio_chan_list = chg->gq_ext_iio_chans[channel];
 		break;
 	case MAIN:
+		if (!chg->main_chg_ext_iio_chans)
+			return -ENODEV;
 		if (!is_main_chg_chan_valid(chg, channel))
 			return -ENODEV;
 		iio_chan_list = chg->main_chg_ext_iio_chans[channel];
@@ -635,11 +643,13 @@ int batt_set_iio_channel(struct batt_chg *chg,
 	struct iio_channel *iio_chan_list;
 	int rc;
 
-	if(chg->shutdown_flag)
+	if (!chg || READ_ONCE(chg->shutdown_flag))
 		return -ENODEV;
 
 	switch (type) {
 	case CP_MASTER:
+		if (!chg->cp_ext_iio_chans)
+			return -ENODEV;
 		if (!chg->isln8000flg) {
 			if (!is_cp_chan_valid(chg, channel))
 				return -ENODEV;
@@ -651,6 +661,8 @@ int batt_set_iio_channel(struct batt_chg *chg,
 		}
 		break;
 	case CP_SLAVE:
+		if (!chg->cp_psy_ext_iio_chans)
+			return -ENODEV;
 		if (!chg->isln8000flg) {
 			if (!is_cp_psy_chan_valid(chg, channel))
 				return -ENODEV;
@@ -662,11 +674,15 @@ int batt_set_iio_channel(struct batt_chg *chg,
 		}
 		break;
 	case BMS:
+		if (!chg->gq_ext_iio_chans)
+			return -ENODEV;
 		if (!is_bms_chan_valid(chg, channel))
 			return -ENODEV;
 		iio_chan_list = chg->gq_ext_iio_chans[channel];
 		break;
 	case MAIN:
+		if (!chg->main_chg_ext_iio_chans)
+			return -ENODEV;
 		if (!is_main_chg_chan_valid(chg, channel))
 			return -ENODEV;
 		iio_chan_list = chg->main_chg_ext_iio_chans[channel];
@@ -710,7 +726,7 @@ int get_charger_pump_master_temp(struct batt_chg *chg,
 		rc = iio_read_channel_processed(chg->cp_master_therm,
 				&temp);
 		if (rc < 0) {
-			pr_err("Error in reading temp channel, rc=%d\n", rc);
+			pr_err_ratelimited("Error in reading master temp channel, rc=%d\n", rc);
 			return rc;
 		}
 		*val = temp / 100;
@@ -726,11 +742,11 @@ int get_charger_pump_slave_temp(struct batt_chg *chg,
 {
 	int rc, temp;
 
-	if (chg->cp_master_therm) {
+	if (chg->cp_slave_therm) {
 		rc = iio_read_channel_processed(chg->cp_slave_therm,
 				&temp);
 		if (rc < 0) {
-			pr_err("Error in reading temp channel, rc=%d\n", rc);
+			pr_err_ratelimited("Error in reading slave temp channel, rc=%d\n", rc);
 			return rc;
 		}
 		*val = temp / 100;
@@ -1106,7 +1122,12 @@ int power_off_charge_them(struct batt_chg *chg, int temp)
 
 int set_jeita_lcd_on_off(bool lcdon)
 {
-	g_batt_chg->lcd_on = lcdon;
+	struct batt_chg *chg = READ_ONCE(g_batt_chg);
+
+	if (!chg)
+		return -ENODEV;
+
+	chg->lcd_on = lcdon;
 	pr_err("%s, lcd_on %d\n", __func__, lcdon);
 	return 0;
 }
@@ -1114,7 +1135,9 @@ EXPORT_SYMBOL(set_jeita_lcd_on_off);
 
 int get_jeita_lcd_on_off(void)
 {
-	return g_batt_chg->lcd_on;
+	struct batt_chg *chg = READ_ONCE(g_batt_chg);
+
+	return chg ? chg->lcd_on : 0;
 }
 
 static int sw_battery_jeita(struct batt_chg *chg)
@@ -1298,12 +1321,13 @@ static int sw_battery_jeita(struct batt_chg *chg)
 
 static int get_real_type(struct batt_chg *chg)
 {
-	int type, real_type;
+	int type = POWER_SUPPLY_TYPE_UNKNOWN, real_type;
 	if(!chg)
 		return -EINVAL;
 
 	batt_get_iio_channel(chg, CP_MASTER, CHARGE_PUMP_SC_BUS_VOLTAGE, &chg->vbus_voltage);
-	batt_get_iio_channel(chg, MAIN, MAIN_CHARGER_TYPE, &type);
+	if (batt_get_iio_channel(chg, MAIN, MAIN_CHARGER_TYPE, &type) < 0)
+		type = POWER_SUPPLY_TYPE_UNKNOWN;
 	real_type = type;
 
 	if (chg->pd_active == QTI_POWER_SUPPLY_PD_ACTIVE
@@ -1367,7 +1391,7 @@ static int get_real_type(struct batt_chg *chg)
 		cancel_delayed_work(&chg->xm_prop_change_work);
 		schedule_delayed_work(&chg->xm_prop_change_work, msecs_to_jiffies(10));
 		cancel_delayed_work(&chg->batt_chg_work);
-		schedule_delayed_work(&chg->batt_chg_work, msecs_to_jiffies(1000));
+		queue_delayed_work(system_freezable_wq, &chg->batt_chg_work, msecs_to_jiffies(1000));
 	}
 	chg->old_charge_type = real_type;
 	return real_type;
@@ -1375,11 +1399,12 @@ static int get_real_type(struct batt_chg *chg)
 
 static int get_usb_real_type(struct batt_chg *chg)
 {
-	int type, real_type;
+	int type = POWER_SUPPLY_TYPE_UNKNOWN, real_type;
 	if(!chg)
 		return -EINVAL;
 
-	batt_get_iio_channel(chg, MAIN, MAIN_CHARGER_TYPE, &type);
+	if (batt_get_iio_channel(chg, MAIN, MAIN_CHARGER_TYPE, &type) < 0)
+		type = POWER_SUPPLY_TYPE_UNKNOWN;
 	real_type = type;
 
 	if(type)
@@ -1606,14 +1631,30 @@ static int batt_psy_get_prop(struct power_supply *psy,
 		pval->intval = chg->thermal_levels;
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
-		if(chg->real_type && chg->battery_temp > 0 && chg->battery_temp < 150) {
+		pval->intval = 0;
+		if (chg->real_type && chg->battery_temp > 0 && chg->battery_temp < 150) {
 			rc = batt_get_iio_channel(chg, CP_MASTER, CHARGE_PUMP_SC_BATTERY_VOLTAGE, &voltage_now);
+			if (rc < 0)
+				break;
+			if (voltage_now < 0 || voltage_now > INT_MAX / 1000 - 5) {
+				rc = -ERANGE;
+				break;
+			}
 			pval->intval = (voltage_now + 5) * 1000;
-		} if (chg->real_type && chg->battery_temp >= 480) {
+		} else if (chg->real_type && chg->battery_temp >= 480) {
 			rc = batt_get_iio_channel(chg, MAIN, MAIN_VBAT_VOLTAGE, &voltage_now);
+			if (rc < 0)
+				break;
+			if (voltage_now < 0 || voltage_now > INT_MAX / 1000 - 5) {
+				rc = -ERANGE;
+				break;
+			}
 			pval->intval = (voltage_now + 5) * 1000;
 		} else {
-			batt_get_iio_channel(chg, BMS, BATT_QG_VOLTAGE_NOW, &pval->intval);
+			rc = batt_get_iio_channel(chg, BMS, BATT_QG_VOLTAGE_NOW, &voltage_now);
+			if (rc < 0)
+				break;
+			pval->intval = voltage_now;
 		}
 		if (!chg->is_battery_on)
 			pval->intval = 3800000;
@@ -1781,7 +1822,83 @@ static int wt_init_batt_psy(struct batt_chg *chg)
 /************************
  * USB PSY REGISTRATION *
  ************************/
+/* USB_TYPE uses its own enum; do not expose power_supply_type values here. */
+static int wt_get_usb_type(struct batt_chg *chg, int *usb_type)
+{
+	int rc, type, pd_active;
+
+	*usb_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
+	/* Reporting this property must not run get_real_type()'s charging policy. */
+	if (READ_ONCE(chg->otg_enable) || READ_ONCE(chg->mishow_flag) ||
+	    READ_ONCE(chg->vbus_cnt) > 3)
+		return 0;
+
+	pd_active = READ_ONCE(chg->pd_active);
+	if (pd_active == QTI_POWER_SUPPLY_PD_PPS_ACTIVE) {
+		*usb_type = POWER_SUPPLY_USB_TYPE_PD_PPS;
+		return 0;
+	}
+	if (pd_active == QTI_POWER_SUPPLY_PD_ACTIVE) {
+		*usb_type = POWER_SUPPLY_USB_TYPE_PD;
+		return 0;
+	}
+
+	rc = batt_get_iio_channel(chg, MAIN, MAIN_CHARGER_TYPE, &type);
+	if (rc < 0)
+		return rc;
+
+	switch (type) {
+	case POWER_SUPPLY_TYPE_USB:
+		*usb_type = POWER_SUPPLY_USB_TYPE_SDP;
+		break;
+	case POWER_SUPPLY_TYPE_USB_DCP:
+	case POWER_SUPPLY_TYPE_USB_HVDCP:
+	case POWER_SUPPLY_TYPE_USB_HVDCP_3:
+	case POWER_SUPPLY_TYPE_USB_HVDCP_3P5:
+		/* The standard USB_TYPE enum has no Quick Charge subtype. */
+		*usb_type = POWER_SUPPLY_USB_TYPE_DCP;
+		break;
+	case POWER_SUPPLY_TYPE_USB_CDP:
+		*usb_type = POWER_SUPPLY_USB_TYPE_CDP;
+		break;
+	case POWER_SUPPLY_TYPE_USB_ACA:
+		*usb_type = POWER_SUPPLY_USB_TYPE_ACA;
+		break;
+	case POWER_SUPPLY_TYPE_USB_TYPE_C:
+		*usb_type = POWER_SUPPLY_USB_TYPE_C;
+		break;
+	case POWER_SUPPLY_TYPE_USB_PD:
+		*usb_type = POWER_SUPPLY_USB_TYPE_PD;
+		break;
+	case POWER_SUPPLY_TYPE_USB_PD_DRP:
+		*usb_type = POWER_SUPPLY_USB_TYPE_PD_DRP;
+		break;
+	case POWER_SUPPLY_TYPE_APPLE_BRICK_ID:
+		*usb_type = POWER_SUPPLY_USB_TYPE_APPLE_BRICK_ID;
+		break;
+	default:
+		/* Unknown and floating sources must not be advertised as SDP. */
+		break;
+	}
+
+	return 0;
+}
+
+static enum power_supply_usb_type wt_usb_types[] = {
+	POWER_SUPPLY_USB_TYPE_UNKNOWN,
+	POWER_SUPPLY_USB_TYPE_SDP,
+	POWER_SUPPLY_USB_TYPE_DCP,
+	POWER_SUPPLY_USB_TYPE_CDP,
+	POWER_SUPPLY_USB_TYPE_ACA,
+	POWER_SUPPLY_USB_TYPE_C,
+	POWER_SUPPLY_USB_TYPE_PD,
+	POWER_SUPPLY_USB_TYPE_PD_DRP,
+	POWER_SUPPLY_USB_TYPE_PD_PPS,
+	POWER_SUPPLY_USB_TYPE_APPLE_BRICK_ID,
+};
+
 static enum power_supply_property usb_psy_props[] = {
+	POWER_SUPPLY_PROP_USB_TYPE,
 	POWER_SUPPLY_PROP_PRESENT,
 	POWER_SUPPLY_PROP_ONLINE,
 	POWER_SUPPLY_PROP_VOLTAGE_NOW,
@@ -1800,10 +1917,14 @@ static int usb_psy_get_prop(struct power_supply *psy,
 		union power_supply_propval *val)
 {
 	int rc = 0, type = 0;
+	int vbus_mv;
 	struct batt_chg *chg = power_supply_get_drvdata(psy);
 	val->intval = 0;
 
 	switch (psp) {
+	case POWER_SUPPLY_PROP_USB_TYPE:
+		rc = wt_get_usb_type(chg, &val->intval);
+		break;
 	case POWER_SUPPLY_PROP_PRESENT:
 		rc = batt_get_iio_channel(chg, BMS, BATT_QG_PRESENT, &val->intval);
 		break;
@@ -1820,7 +1941,16 @@ static int usb_psy_get_prop(struct power_supply *psy,
 		val->intval = chg->charge_voltage_max;
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
-		rc = batt_get_iio_channel(chg, BMS, BATT_QG_VOLTAGE_NOW, &chg->batt_voltage_now);
+		/* The charge-pump ADC reports VBUS in mV; power_supply uses uV. */
+		rc = batt_get_iio_channel(chg, CP_MASTER,
+				CHARGE_PUMP_SC_BUS_VOLTAGE, &vbus_mv);
+		if (rc < 0)
+			break;
+		if (vbus_mv < 0 || vbus_mv > INT_MAX / 1000) {
+			rc = -ERANGE;
+			break;
+		}
+		val->intval = vbus_mv * 1000;
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
 		rc = batt_get_iio_channel(chg, BMS, BATT_QG_CURRENT_NOW, &chg->batt_current_now);
@@ -1901,6 +2031,8 @@ static int usb_psy_prop_is_writeable(struct power_supply *psy,
 static const struct power_supply_desc usb_psy_desc = {
 	.name = "usb",
 	.type = POWER_SUPPLY_TYPE_USB_PD,
+	.usb_types = wt_usb_types,
+	.num_usb_types = ARRAY_SIZE(wt_usb_types),
 	.properties = usb_psy_props,
 	.num_properties = ARRAY_SIZE(usb_psy_props),
 	.get_property = usb_psy_get_prop,
@@ -2008,11 +2140,33 @@ static int batt_parse_dt(struct batt_chg *chg)
 	return 0;
 };
 
+/* Optional CP telemetry must not stop charging work after an ADC error. */
+static void batt_update_cp_temperatures(struct batt_chg *chg)
+{
+	int rc, temp;
+
+	rc = get_charger_pump_master_temp(chg, &temp);
+	if (rc < 0) {
+		pr_err_ratelimited("cp_master_temp unavailable, rc=%d\n", rc);
+	} else {
+		WRITE_ONCE(chg->cp_master_temp, temp);
+		pr_debug("cp_master_temp %d\n", temp);
+	}
+
+	rc = get_charger_pump_slave_temp(chg, &temp);
+	if (rc < 0) {
+		pr_err_ratelimited("cp_slave_temp unavailable, rc=%d\n", rc);
+	} else {
+		WRITE_ONCE(chg->cp_slave_temp, temp);
+		pr_debug("cp_slave_temp %d\n", temp);
+	}
+}
+
 static void batt_chg_main(struct work_struct *work)
 {
 	int val = 0;
-	int temp;
-	int soc;
+	int temp = 0;
+	int soc = 0;
 	int time = 0;
 
 	struct batt_chg *chg = container_of(work,
@@ -2025,13 +2179,14 @@ static void batt_chg_main(struct work_struct *work)
 	if(chg->start_cnt > 1000000)
 		chg->start_cnt = 100;
 
-	val = get_charger_pump_master_temp(chg, &chg->cp_master_temp);
-	val = get_charger_pump_slave_temp(chg, &chg->cp_slave_temp);
+	batt_update_cp_temperatures(chg);
 	batt_get_iio_channel(chg, CP_MASTER, CHARGE_PUMP_SC_BUS_VOLTAGE, &chg->vbus_voltage);
-	batt_get_iio_channel(chg, BMS, BATT_QG_TEMP, &temp);
-	batt_get_iio_channel(chg, BMS, BATT_QG_CAPACITY, &soc);
-	pr_err("wt workup cp_master_temp %d, cp_slave_temp %d, get_boot_mode = %d, lcdon %d, vbus %d, count %d, count %d, soc %d fastcharge_mode %d\n",
-		chg->cp_master_temp, chg->cp_slave_temp, get_boot_mode(), g_batt_chg->lcd_on, chg->vbus_voltage, chg->update_cont, chg->power_supply_count, soc, chg->fastcharge_mode);
+	if (batt_get_iio_channel(chg, BMS, BATT_QG_TEMP, &temp) < 0)
+		temp = 0;
+	if (batt_get_iio_channel(chg, BMS, BATT_QG_CAPACITY, &soc) < 0)
+		soc = 0;
+	pr_err("wt workup get_boot_mode = %d, lcdon %d, vbus %d, count %d, count %d, soc %d fastcharge_mode %d\n",
+		get_boot_mode(), g_batt_chg->lcd_on, chg->vbus_voltage, chg->update_cont, chg->power_supply_count, soc, chg->fastcharge_mode);
 
 	if(chg->mishow_flag) {
 		if(chg->real_type)
@@ -2096,7 +2251,7 @@ static void batt_chg_main(struct work_struct *work)
 				time = 3000;
 			batt_set_iio_channel(chg, MAIN, MAIN_ENBALE_CHAGER_TERM, false);
 			power_supply_changed(chg->batt_psy);
-			schedule_delayed_work(&chg->batt_chg_work, msecs_to_jiffies(time));
+			queue_delayed_work(system_freezable_wq, &chg->batt_chg_work, msecs_to_jiffies(time));
 		} else {
 			if (chg->start_cnt <= 40)
 				time = 1500;
@@ -2114,7 +2269,7 @@ static void batt_chg_main(struct work_struct *work)
 				time = 2000;
 			batt_set_iio_channel(chg, MAIN, MAIN_ENBALE_CHAGER_TERM, true);
 			power_supply_changed(chg->batt_psy);
-			schedule_delayed_work(&chg->batt_chg_work, msecs_to_jiffies(time));
+			queue_delayed_work(system_freezable_wq, &chg->batt_chg_work, msecs_to_jiffies(time));
 		}
 	} else {
 		if(chg->wakeup_flag) {
@@ -2150,9 +2305,9 @@ static void batt_chg_main(struct work_struct *work)
 		chg->low_temp_flag = 0;
 		chg->charge_voltage_max = 4450000;
 		if(soc <= 10 || temp > 550 || temp < 50)
-			schedule_delayed_work(&chg->batt_chg_work, msecs_to_jiffies(10000));
+			queue_delayed_work(system_freezable_wq, &chg->batt_chg_work, msecs_to_jiffies(10000));
 		else
-			schedule_delayed_work(&chg->batt_chg_work, msecs_to_jiffies(30000));
+			queue_delayed_work(system_freezable_wq, &chg->batt_chg_work, msecs_to_jiffies(30000));
 	}
 #ifdef WT_COMPILE_FACTORY_VERSION
 	if(chg->ui_soc >= 79) {
@@ -2354,11 +2509,15 @@ static ssize_t cp_temp_slave_show(struct class *c,
 {
 	struct batt_chg *chg = container_of(c, struct batt_chg,
 						battery_class);
-	int val;
+	int rc, temp;
 
-	val = get_charger_pump_slave_temp(chg, &chg->cp_slave_temp);
+	rc = get_charger_pump_slave_temp(chg, &temp);
+	if (rc < 0)
+		return rc;
 
-	return scnprintf(buf, PAGE_SIZE, "%d\n", chg->cp_slave_temp);
+	WRITE_ONCE(chg->cp_slave_temp, temp);
+
+	return scnprintf(buf, PAGE_SIZE, "%d\n", temp);
 }
 static CLASS_ATTR_RO(cp_temp_slave);
 
@@ -2367,11 +2526,15 @@ static ssize_t cp_temp_master_show(struct class *c,
 {
 	struct batt_chg *chg = container_of(c, struct batt_chg,
 						battery_class);
-	int val;
+	int rc, temp;
 
-	val = get_charger_pump_master_temp(chg, &chg->cp_master_temp);
+	rc = get_charger_pump_master_temp(chg, &temp);
+	if (rc < 0)
+		return rc;
 
-	return scnprintf(buf, PAGE_SIZE, "%d\n", chg->cp_master_temp);
+	WRITE_ONCE(chg->cp_master_temp, temp);
+
+	return scnprintf(buf, PAGE_SIZE, "%d\n", temp);
 }
 static CLASS_ATTR_RO(cp_temp_master);
 
@@ -2407,8 +2570,11 @@ static ssize_t cp_vbus_voltage_show(struct class *c,
 	struct batt_chg *chg = container_of(c, struct batt_chg,
 						battery_class);
 	int val;
+	int rc;
 
-	batt_get_iio_channel(chg, CP_MASTER, CHARGE_PUMP_SC_BUS_VOLTAGE, &val);
+	rc = batt_get_iio_channel(chg, CP_MASTER, CHARGE_PUMP_SC_BUS_VOLTAGE, &val);
+	if (rc < 0)
+		return rc;
 
 	return scnprintf(buf, PAGE_SIZE, "%d\n", val);
 }
@@ -2432,8 +2598,11 @@ static ssize_t vbus_voltage_show(struct class *c,
 	struct batt_chg *chg = container_of(c, struct batt_chg,
 						battery_class);
 	int val;
+	int rc;
 
-	batt_get_iio_channel(chg, MAIN, MAIN_BUS_VOLTAGE, &val);
+	rc = batt_get_iio_channel(chg, MAIN, MAIN_BUS_VOLTAGE, &val);
+	if (rc < 0)
+		return rc;
 
 	return scnprintf(buf, PAGE_SIZE, "%d\n", val);
 }
@@ -2597,12 +2766,12 @@ static CLASS_ATTR_RW(verify_digest);
 
 int pps_change_to_stop(void)
 {
-	int val;
-	if(g_batt_chg->input_suspend)
-		val = 1;
-	else
-		val = 0;
-	return val;
+	struct batt_chg *chg = READ_ONCE(g_batt_chg);
+
+	if (!chg)
+		return 0;
+
+	return chg->input_suspend ? 1 : 0;
 }
 EXPORT_SYMBOL(pps_change_to_stop);
 
@@ -3173,7 +3342,7 @@ static void xm_charger_debug_info_print_work(struct work_struct *work)
 		update_cnt_old = chg->start_cnt;
 	} else {
 		cancel_delayed_work(&chg->batt_chg_work);
-		schedule_delayed_work(&chg->batt_chg_work, msecs_to_jiffies(100));
+		queue_delayed_work(system_freezable_wq, &chg->batt_chg_work, msecs_to_jiffies(100));
 	}
 	pr_err("update_cnt_old %d\n", update_cnt_old);
 	schedule_delayed_work(&chg->charger_debug_info_print_work, interval * HZ);
@@ -3194,7 +3363,7 @@ static int batt_iio_write_raw(struct iio_dev *indio_dev,
 		cancel_delayed_work(&chg->xm_prop_change_work);
 		schedule_delayed_work(&chg->xm_prop_change_work, msecs_to_jiffies(100));
 		cancel_delayed_work(&chg->batt_chg_work);
-		schedule_delayed_work(&chg->batt_chg_work, msecs_to_jiffies(1000));
+		queue_delayed_work(system_freezable_wq, &chg->batt_chg_work, msecs_to_jiffies(1000));
 		power_supply_changed(chg->usb_psy);
 		power_supply_changed(chg->batt_psy);
 		break;
@@ -3434,6 +3603,12 @@ static int batt_chg_probe(struct platform_device *pdev)
 	batt_chg->pdev = pdev;
 	platform_set_drvdata(pdev, batt_chg);
 
+	INIT_DEFERRABLE_WORK(&batt_chg->batt_chg_work, batt_chg_main);
+	INIT_DEFERRABLE_WORK(&batt_chg->usb_therm_work, usb_therm);
+	INIT_DEFERRABLE_WORK(&batt_chg->usb_type_work, batt_usb_type);
+	INIT_DEFERRABLE_WORK(&batt_chg->xm_prop_change_work, generate_xm_charge_uvent);
+	INIT_DEFERRABLE_WORK(&batt_chg->charger_debug_info_print_work, xm_charger_debug_info_print_work);
+
 	g_batt_chg = batt_chg;
 
 	rc = batt_init_iio_psy(batt_chg);
@@ -3443,14 +3618,14 @@ static int batt_chg_probe(struct platform_device *pdev)
 
 	rc = batt_ext_init_iio_psy(batt_chg);
 	if (rc < 0) {
-		pr_err("Failed to initialize QG IIO PSY, rc=%d\n", rc);
+		pr_err("Failed to initialize ext IIO PSY, rc=%d\n", rc);
 	}
 
 	rc = batt_parse_dt(batt_chg);
 	if (rc < 0) {
 		pr_err("Couldn't parse device tree rc=%d\n", rc);
 #ifdef CONFIG_WT_QGKI
-		return rc;
+		goto cleanup;
 #endif
 	}
 
@@ -3486,19 +3661,13 @@ static int batt_chg_probe(struct platform_device *pdev)
 		goto cleanup;
 	}
 
-	INIT_DEFERRABLE_WORK(&batt_chg->batt_chg_work, batt_chg_main);
-	INIT_DEFERRABLE_WORK(&batt_chg->usb_therm_work, usb_therm);
-	INIT_DEFERRABLE_WORK(&batt_chg->usb_type_work, batt_usb_type);
-
 	batt_chg->wt_ws = wakeup_source_register(batt_chg->dev, "charge_wakeup");
 	if (!batt_chg->wt_ws) {
 		pr_err("wt chg workup fail!\n");
 		wakeup_source_unregister(batt_chg->wt_ws);
 	}
 
-	schedule_delayed_work(&batt_chg->batt_chg_work, 0);
-	INIT_DEFERRABLE_WORK( &batt_chg->xm_prop_change_work, generate_xm_charge_uvent);
-	INIT_DEFERRABLE_WORK( &batt_chg->charger_debug_info_print_work, xm_charger_debug_info_print_work);
+	queue_delayed_work(system_freezable_wq, &batt_chg->batt_chg_work, 0);
 	schedule_delayed_work(&batt_chg->charger_debug_info_print_work, 30 * HZ);
 	schedule_delayed_work(&batt_chg->xm_prop_change_work, msecs_to_jiffies(30000));
 	schedule_delayed_work(&batt_chg->usb_therm_work, msecs_to_jiffies(10000));
@@ -3507,6 +3676,15 @@ static int batt_chg_probe(struct platform_device *pdev)
 	return 0;
 
 cleanup:
+	if (batt_chg) {
+		WRITE_ONCE(batt_chg->shutdown_flag, true);
+		cancel_delayed_work_sync(&batt_chg->batt_chg_work);
+		cancel_delayed_work_sync(&batt_chg->usb_therm_work);
+		cancel_delayed_work_sync(&batt_chg->usb_type_work);
+		cancel_delayed_work_sync(&batt_chg->xm_prop_change_work);
+		cancel_delayed_work_sync(&batt_chg->charger_debug_info_print_work);
+	}
+	WRITE_ONCE(g_batt_chg, NULL);
 	pr_err("batt_chg probe fail\n");
 	return rc;
 }
@@ -3524,7 +3702,12 @@ static void batt_chg_shutdown(struct platform_device *pdev)
 	if (!chg)
 		return;
 
-	chg->shutdown_flag = true;
+	WRITE_ONCE(chg->shutdown_flag, true);
+	cancel_delayed_work_sync(&chg->batt_chg_work);
+	cancel_delayed_work_sync(&chg->usb_therm_work);
+	cancel_delayed_work_sync(&chg->usb_type_work);
+	cancel_delayed_work_sync(&chg->xm_prop_change_work);
+	cancel_delayed_work_sync(&chg->charger_debug_info_print_work);
 
 	return;
 }
