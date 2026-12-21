@@ -1,10 +1,10 @@
 [submodule "KernelSU"]
 	path = KernelSU
-	url = https://github.com/Baka-SU/BakaSU.git
-	branch = main
+	url = https://github.com/hxehex/BakaSU.git
+	branch = onikernel-v2.1
 [submodule "NoMount"]
 	path = NoMount
 	url = https://github.com/maxsteeel/nomount.git
 [submodule "Baseband-guard"]
 	path = Baseband-guard
-	url = https://github.com/vc-teahouse/Baseband-guard.git
+	url = https://github.com/hxehex/Baseband-guard.git

@@ -4,7 +4,7 @@ Kernel **5.4.302** for the Redmi Note 11 Pro 5G (`veux`, SM6375 / Blair), Androi
 Built with **Clang 23.1.3 + LLD 23.1.3**, full LTO, **`-O2` + PGO** from a 22,818-function
 device profile, and `-march=armv8.2-a+dotprod`.
 
-Both variants come from the single unified branch `main` (kernel commit `__COMMIT__`),
+Both variants come from the single unified branch `main` (kernel commit `42d49e66`),
 toggled at build time:
 
 - **`VARIANT=susfs`** -> `onikernel-susfs`: BakaSU main (UAPI 6, version code 35300) +
@@ -14,10 +14,10 @@ toggled at build time:
 
 Verified release images:
 
-- `onikernel-susfs`: `5.4.302-onikernel-susfs/__COMMIT__`, `image_size=__SUSFS_IMAGE_SIZE__`
-  bytes (`Image` `__SUSFS_IMAGE_FILE__` bytes)
-- `onikernel`: `5.4.302-onikernel/__COMMIT__`, `image_size=__NONSUSFS_IMAGE_SIZE__`
-  bytes (`Image` `__NONSUSFS_IMAGE_FILE__` bytes)
+- `onikernel-susfs`: `5.4.302-onikernel-susfs/42d49e66`, `image_size=47,415,296`
+  bytes (`Image` `36,061,192` bytes)
+- `onikernel`: `5.4.302-onikernel/42d49e66`, `image_size=45,047,808`
+  bytes (`Image` `36,061,192` bytes)
 
 > SUSFS is **2.4.0** in this tree. There is no "SUSFS v20"; v20 is the PGO profile
 > generation, not a SUSFS version.
@@ -139,7 +139,7 @@ kept: `sched_child_runs_first=1` and the CASS-preserving `sched_setaffinity` stu
 - Real `/proc/modules` lets VFS providers such as HybridMount detect the built-in
   NoMount provider (protocol 23) instead of failing closed.
 - Both release images stay below the veux bootloader ceiling: `onikernel-susfs`
-  `image_size=__SUSFS_IMAGE_SIZE__` bytes and `onikernel` `image_size=__NONSUSFS_IMAGE_SIZE__`
+  `image_size=47,415,296` bytes and `onikernel` `image_size=45,047,808`
   bytes; the margin is small, so every new feature is checked against `image_size`.
 
 ### Scheduler
